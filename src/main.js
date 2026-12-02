@@ -1,3 +1,4 @@
+/* global __MX_SITE__ */
 import './style.css';
 import { h, clear, icon, logo } from './ui/dom.js';
 import {
@@ -23,6 +24,8 @@ async function renderWelcome() {
   clear(app).appendChild(
     h('main', { class: 'welcome' },
       h('div', { class: 'welcome-top' }, themeToggle()),
+      // eslint-disable-next-line no-undef
+      __MX_SITE__ ? h('a', { class: 'back-link', href: '/tools' }, '← All tools') : null,
       h('div', { class: 'welcome-card' },
         logo(72),
         h('h1', null, 'MXPass'),
@@ -331,8 +334,9 @@ window.addEventListener('drop', async (e) => {
 });
 
 // Offline support for the hosted web app (no-op in desktop builds).
+/* global __MX_SW__, __MX_SITE__ */
 if ('serviceWorker' in navigator && location.protocol === 'https:' && !storage.isDesktop) {
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  navigator.serviceWorker.register(__MX_SW__.url, { scope: __MX_SW__.scope }).catch(() => {});
 }
 
 renderWelcome();

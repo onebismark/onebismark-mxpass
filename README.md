@@ -89,6 +89,10 @@ npx tauri build      # Tauri installer (on Windows, needs Rust)
 
 The web app works fully client-side. In Chrome and Edge it saves straight back to your `.kdbx` file. Firefox and Safari don't support that, so they download an encrypted copy on each save.
 
+## Embedded on lordbismark.me
+
+`npm run build:site` builds MXPass for **https://lordbismark.me/tools/mxpass** (absolute `/tools/mxpass/` paths, offline cache scoped to `/tools/mxpass`, "All tools" back link) into `dist-site/`. The site repo (`onebismark/bismark-is-a-dev`) pulls this build automatically with its **Update MXPass** workflow.
+
 ## Releases
 
 Push a tag such as `v1.0.0`. The workflow builds the Electron and Tauri Windows apps and attaches them to a GitHub Release.

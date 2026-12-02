@@ -344,3 +344,5 @@ input[type=color] { width: 44px; height: 34px; padding: 2px; border: 1px solid v
   .ro-badge { display: none; }
 }
 .modal .sticky-actions { background: linear-gradient(transparent, var(--panel) 35%); bottom: -22px; padding-bottom: 14px; }
+.back-link { position: absolute; top: 18px; left: 18px; color: var(--muted); text-decoration: none; font-size: 13px; font-weight: 600; }
+.back-link:hover { color: var(--text); }
