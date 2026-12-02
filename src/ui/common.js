@@ -4,18 +4,11 @@ import { strength } from '../core/health.js';
 import { glyphFor } from '../core/icons.js';
 
 export const VERSION = '1.1.0';
-/* global __MX_SITE__ */
-export const SITE = typeof __MX_SITE__ !== 'undefined' && __MX_SITE__;
-
-/** Where pop-ups (modals, menus, toasts) are attached: inside the scoped MXPass root. */
-export function overlayRoot() {
-  return document.getElementById('mxp') || document.body;
-}
 
 // ---------- settings (non-secret, stored locally) ----------
 export const DEFAULT_SETTINGS = {
   theme: 'system', // 'light' (off-white) | 'dark' | 'system'
-  autoLockMin: 5, clipboardSec: 20, lockOnHide: false, autoSave: true, rememberRecent: true,
+  autoLockMin: 5, clipboardSec: 20, lockOnHide: false, autoSave: true, rememberRecent: true, stayUnlocked: true,
   maskPasswords: true, showUsernames: true,
   sort: 'title', sortDesc: false,
   search: { title: true, username: true, url: true, notes: true, custom: true, tags: true, caseSensitive: false, regex: false, currentGroup: false, includeBin: false },
@@ -44,43 +37,28 @@ export const S = {
 export const actions = {};
 
 // ---------- theme ----------
-// Standalone: MXPass's own setting. On lordbismark.me: the site's setting (localStorage "theme"),
-// so toggling in MXPass or in the site nav changes both.
 const media = window.matchMedia?.('(prefers-color-scheme: light)');
-function siteSaved() {
-  try { const t = localStorage.getItem('theme'); return t === 'light' || t === 'dark' ? t : null; } catch { return null; }
-}
-export function themeSetting() {
-  return SITE ? siteSaved() || 'system' : S.settings.theme;
-}
-export function setThemeSetting(v) {
-  if (SITE) {
-    try { if (v === 'light' || v === 'dark') localStorage.setItem('theme', v); else localStorage.removeItem('theme'); } catch { /* private mode */ }
-  } else {
-    S.settings.theme = v;
-    storeSettings();
-  }
-  applyTheme();
-}
 export function effectiveTheme() {
-  const t = themeSetting();
+  const t = S.settings.theme;
   if (t === 'light' || t === 'dark') return t;
   return media?.matches ? 'light' : 'dark';
 }
 export function applyTheme() {
   const t = effectiveTheme();
   document.documentElement.dataset.theme = t;
-  const meta = document.getElementById('meta-theme-color') || document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.content = meta.getAttribute(`data-${t}`) || (SITE ? (t === 'light' ? '#f5f3ee' : '#09090e') : (t === 'light' ? '#f6f3ec' : '#0b0e17'));
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = t === 'light' ? '#f6f3ec' : '#0b0e17';
   for (const b of document.querySelectorAll('.theme-toggle')) {
     clear(b).appendChild(icon(t === 'light' ? 'moon' : 'sun'));
     b.title = t === 'light' ? 'Switch to dark mode' : 'Switch to off-white mode';
   }
 }
 export function toggleTheme() {
-  setThemeSetting(effectiveTheme() === 'light' ? 'dark' : 'light');
+  S.settings.theme = effectiveTheme() === 'light' ? 'dark' : 'light';
+  storeSettings();
+  applyTheme();
 }
-media?.addEventListener?.('change', () => { if (themeSetting() === 'system') applyTheme(); });
+media?.addEventListener?.('change', () => { if (S.settings.theme === 'system') applyTheme(); });
 export function themeToggle() {
   const b = h('button', { class: 'icon-btn theme-toggle', onclick: toggleTheme });
   queueMicrotask(applyTheme);
@@ -89,7 +67,7 @@ export function themeToggle() {
 
 // ---------- toasts ----------
 const toastBox = h('div', { class: 'toasts', 'aria-live': 'polite' });
-overlayRoot().appendChild(toastBox);
+document.body.appendChild(toastBox);
 export function toast(msg, kind = 'info') {
   for (const old of [...toastBox.children]) if (old.textContent === msg) old.remove();
   while (toastBox.children.length >= 3) toastBox.firstChild.remove();
@@ -138,7 +116,7 @@ export function modal(title, body, { wide = false, onClose } = {}) {
       h('div', { class: 'modal-head' }, h('h2', null, title), h('button', { class: 'icon-btn', title: 'Close', onclick: dismiss }, icon('x'))),
       body));
   stack.push(entry);
-  overlayRoot().appendChild(entry.el);
+  document.body.appendChild(entry.el);
   entry.el.querySelector('input:not([type=checkbox]):not([type=color]),select,textarea,button.primary')?.focus();
   return close;
 }

@@ -50,6 +50,7 @@ MXPass covers the KeePassDX feature set on desktop and web:
 - **Passphrase generator** (EFF long wordlist, separator, case, optional digit)
 - **Password health:** weak, reused, empty and old passwords, checked on your device
 - Auto-lock on inactivity, lock when minimized, clipboard auto-clear, hide passwords by default
+- **Stay unlocked across refreshes** (on by default, until auto-lock): reloading the page reopens your vault without the password, in that browser tab only. The open vault, one-way key hashes and its security settings are sealed with a non-extractable AES-256-GCM key on the device. The master password is never stored, nothing leaves the device, and Lock, Close, auto-lock or closing the tab end it
 
 **Look**
 - **Off-white and dark themes** with a one-click toggle (or match the system), responsive layout
@@ -59,7 +60,8 @@ MXPass covers the KeePassDX feature set on desktop and web:
 ## Security design
 
 - **Crypto:** Argon2id key derivation (64 MiB / 4 passes by default, 256 MiB "Strong" preset), ChaCha20 encryption, HMAC-SHA256 block integrity. All of it comes from the KDBX 4 spec via [kdbxweb](https://github.com/keeweb/kdbxweb) and [hash-wasm](https://github.com/Daninet/hash-wasm). MXPass contains no home-made crypto.
-- **No network:** the app never contacts a server. A strict Content-Security-Policy blocks connections to any outside address. The Electron build also cancels every non-`file://` request in the main process.
+- **Works offline (PWA):** after the first visit, an offline-first service worker serves the whole app from your device, so it opens with no internet. It can be installed as an app, and "Keep offline copy permanently" (Settings) asks the browser never to evict it. The worker only caches MXPass's own files. Vault files are never cached, copied or uploaded.
+- **No network:** the app never contacts a server. A strict Content-Security-Policy (`connect-src 'none'`) blocks the page from making any network request at all. The Electron build also cancels every non-`file://` request in the main process.
 - **No telemetry**, accounts, analytics, crash reporting or update pings.
 - **In-memory protection:** passwords and hidden fields stay XOR-protected (`ProtectedValue`) until displayed or copied.
 - **Locking** re-encrypts the vault in memory with your master key and discards the decrypted data. Unsaved changes survive a lock, but never as plaintext.
@@ -91,7 +93,7 @@ The web app works fully client-side. In Chrome and Edge it saves straight back t
 
 ## Embedded on lordbismark.me
 
-`npm run build:site` builds MXPass for **https://lordbismark.me/tools/mxpass** (absolute `/tools/mxpass/` paths, offline cache scoped to `/tools/mxpass`, "All tools" back link) into `dist-site/`. The site repo (`onebismark/bismark-is-a-dev`) pulls this build automatically with its **Update MXPass** workflow.
+`npm run build:site` builds MXPass for **https://lordbismark.me/tools/mxpass** into `dist-site/`. It runs on its own there (own design, no site scripts), with absolute `/tools/mxpass/` paths, its own installable app manifest and an offline cache scoped to `/tools/mxpass`. The site repo (`onebismark/bismark-is-a-dev`) pulls this build automatically with its **Update MXPass** workflow.
 
 ## Releases
 

@@ -1,7 +1,7 @@
 import { h, clear, icon, logo } from './dom.js';
 import {
   S, actions, toast, copy, confirmBox, passwordInput, strengthMeter, put, fmtDate, hostOf, itemIcon,
-  storeSettings, themeToggle, download, humanSize, closeAllModals, overlayRoot,
+  storeSettings, themeToggle, download, humanSize, closeAllModals,
 } from './common.js';
 import {
   getField, setField, isProtected, customFieldNames, recycleBin, isInRecycleBin, entryPasskey,
@@ -45,6 +45,7 @@ export function renderVault(app) {
     h('div', { class: 'search-wrap' }, icon('search', 16), searchInput,
       h('button', { class: 'icon-btn small search-opts', title: 'Search options', onclick: () => searchOptionsModal(renderList) }, icon('filter', 15))),
     h('div', { class: 'top-actions' },
+      h('span', { class: 'top-net' }),
       ro ? null : saveBtnEl,
       h('button', { class: 'icon-btn', title: 'Password generator', onclick: () => generatorModal() }, icon('dice')),
       h('button', { class: 'icon-btn', title: 'Password health', onclick: healthModal }, icon('shield')),
@@ -55,6 +56,7 @@ export function renderVault(app) {
   const list = h('section', { class: 'list' });
   const detail = h('section', { class: 'detail' });
   clear(app).appendChild(h('div', { class: 'vault' }, top, h('div', { class: 'panes' }, sidebar, list, detail)));
+  actions.renderNetPills?.();
 
   function updateHeader() {
     saveBtnEl.classList.toggle('dirty', S.dirty);
@@ -251,7 +253,7 @@ export function renderVault(app) {
         class: `entry ${S.entry === e ? 'active' : ''} ${expired ? 'expired' : ''}`, role: 'option',
         draggable: ro ? null : 'true',
         ondragstart: () => (dragItem = e),
-        onclick: () => { S.entry = e; S.editing = false; renderList(); renderDetail(); },
+        onclick: () => { S.entry = e; S.editing = false; renderList(); renderDetail(); actions.sessionTouch?.(); },
         ondblclick: () => copy(getField(e, 'Password'), 'Password'),
       },
       itemIcon(db, e),
@@ -546,7 +548,7 @@ export function renderVault(app) {
     detail.querySelector('input')?.focus();
   }
 
-  function renderAll() { updateHeader(); renderTree(); renderList(); renderDetail(); }
+  function renderAll() { updateHeader(); renderTree(); renderList(); renderDetail(); actions.sessionTouch?.(); }
 
   function selectGroup(g) {
     S.group = g; S.filter = null; S.entry = null; S.editing = false; S.search = ''; searchInput.value = '';
@@ -643,7 +645,7 @@ function placeMenu(menu, btn) {
   const r = btn.getBoundingClientRect();
   menu.style.top = `${r.bottom + 6}px`;
   menu.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
-  overlayRoot().appendChild(menu);
+  document.body.appendChild(menu);
   setTimeout(() => document.addEventListener('click', () => menu.remove(), { once: true }));
 }
 

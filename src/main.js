@@ -1,46 +1,45 @@
+/* global __MX_SITE__ */
 import './style.css';
-import 'mxpass:site-css';
 import { h, clear, icon, logo } from './ui/dom.js';
 import {
   S, actions, toast, modal, closeModal, closeAllModals, confirmBox, passwordInput, strengthMeter, footer, put,
-  clearClipboard, applyTheme, themeToggle, escapeTop, topModal, toggleTheme, SITE,
+  clearClipboard, applyTheme, themeToggle, escapeTop, topModal,
 } from './ui/common.js';
 import { renderVault, stopTimers } from './ui/vault.js';
-import { createDatabase, openDatabase, saveDatabase, makeCredentials, generateKeyFile, KDF_PRESETS } from './core/vault.js';
+import { createDatabase, openDatabase, saveDatabase, makeCredentials, generateKeyFile, KDF_PRESETS, kdbxweb, getField } from './core/vault.js';
 import { isKdb, convertKdb } from './core/kdb.js';
 import { strength } from './core/health.js';
 import { generatePassphrase } from './core/generator.js';
 import * as storage from './platform/storage.js';
 import * as recent from './platform/recent.js';
+import * as offline from './platform/offline.js';
+import * as session from './platform/session.js';
 
 const app = document.getElementById('app');
 applyTheme();
 
-// On lordbismark.me the site's own scripts don't run on this page (strict CSP), so MXPass
-// does their small jobs here: the nav theme toggle, the mobile menu and the page-view count.
-if (SITE) {
-  document.querySelectorAll('[data-theme-toggle]').forEach((b) => b.addEventListener('click', toggleTheme));
-  const nav = document.querySelector('.site-nav');
-  const menuBtn = document.querySelector('[data-menu-toggle]');
-  if (nav && menuBtn) {
-    menuBtn.addEventListener('click', () => {
-      const open = nav.dataset.open !== 'true';
-      nav.dataset.open = String(open);
-      menuBtn.setAttribute('aria-expanded', String(open));
-    });
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && nav.dataset.open === 'true') { nav.dataset.open = 'false'; menuBtn.setAttribute('aria-expanded', 'false'); }
-    });
-  }
-  // Privacy-friendly page view (path + referring site only; no cookies), same as the rest of the site.
-  try {
-    const ref = document.referrer ? new URL(document.referrer).hostname : '';
-    const body = JSON.stringify({ path: location.pathname, ref: ref === location.hostname ? '' : ref });
-    if (!(navigator.sendBeacon && navigator.sendBeacon('/api/hit', new Blob([body], { type: 'application/json' })))) {
-      fetch('/api/hit', { method: 'POST', body, keepalive: true, headers: { 'Content-Type': 'application/json' } }).catch(() => {});
-    }
-  } catch { /* ignore */ }
+// ---------- offline status (welcome screen + top bar) ----------
+let welcomeNet = null;
+function netPills() {
+  const st = offline.state;
+  return [
+    !st.online ? h('span', { class: 'pill offline', title: 'No internet connection. MXPass keeps working.' }, icon('wifi', 13), 'Offline') : null,
+    st.supported && st.ready && st.online ? h('span', { class: 'pill ok', title: 'MXPass is saved on this device and works without internet.' }, icon('check', 13), 'Works offline') : null,
+    st.updateReady ? h('button', { class: 'pill update', title: 'A new version is ready', onclick: () => {
+      if (S.db && S.dirty) return toast('Save your vault first, then update', 'warn');
+      offline.applyUpdate();
+    } }, icon('refresh', 13), 'Update ready: reload') : null,
+    st.canInstall ? h('button', { class: 'pill', title: 'Install MXPass as an app on this device', onclick: () => offline.install() }, icon('download', 13), 'Install app') : null,
+  ];
 }
+function renderNetPills() {
+  for (const el of [welcomeNet, document.querySelector('.top-net')]) {
+    if (!el || !el.isConnected) continue;
+    clear(el);
+    put(el, netPills());
+  }
+}
+actions.renderNetPills = renderNetPills;
 
 // ---------- welcome ----------
 async function renderWelcome() {
@@ -60,6 +59,7 @@ async function renderWelcome() {
           h('button', { class: 'btn primary big', onclick: openFlow }, icon('open'), 'Open database'),
           h('button', { class: 'btn big', onclick: createFlow }, icon('plus'), 'Create new database')),
         recentBox,
+        h('div', { class: 'net-row', ref: (el) => (welcomeNet = el) }),
         h('ul', { class: 'facts' },
           h('li', null, icon('shield', 16), 'KeePass KDBX & .kdb files, works with KeePass, KeePassXC and KeePassDX'),
           h('li', null, icon('key', 16), 'Argon2id key derivation + ChaCha20 / AES-256 encryption'),
@@ -68,6 +68,7 @@ async function renderWelcome() {
           ? h('p', { class: 'note' }, 'This browser can\'t save over files directly, so saving downloads a new copy of your .kdbx. Chrome, Edge or the desktop app can save in place.')
           : null),
       footer()));
+  renderNetPills();
   if (S.settings.rememberRecent && recent.supported) {
     const items = await recent.list();
     if (items.length && S.screen === 'welcome') {
@@ -130,6 +131,7 @@ function renderUnlock({ name, data, handle, fromLock = false }) {
       S.search = '';
       S.lastActivity = Date.now();
       renderVault(app);
+      snapshotSession();
       if (legacy) toast('KeePass 1.x database converted. Save it to create the .kdbx file', 'warn');
       else if (readOnly && !fromLock) toast('Opened read-only');
     } catch (ex) {
@@ -208,6 +210,7 @@ function createFlow() {
       });
       if (S.handle && S.settings.rememberRecent) recent.add(S.handle, S.fileName);
       renderVault(app);
+      snapshotSession();
       toast(handle ? 'Vault created and saved' : 'Vault created. Remember to save it', handle ? 'ok' : 'warn');
     } catch (ex) {
       err.textContent = ex.message || String(ex);
@@ -253,6 +256,84 @@ function createFlow() {
       h('button', { type: 'submit', class: 'btn primary' }, 'Create & save'))));
 }
 
+// ---------- stay unlocked across refreshes ----------
+let sessionTimer = null;
+let sessionFresh = false; // true when the saved session matches the vault in memory
+function sessionEnabled() {
+  return S.settings.stayUnlocked && session.supported;
+}
+function sessionMeta() {
+  return {
+    fileName: S.fileName, readOnly: S.readOnly, dirty: S.dirty, convertedFrom: S.convertedFrom,
+    groupId: S.group?.uuid?.id || null, entryId: S.entry?.uuid?.id || null, handleObj: S.handle,
+  };
+}
+// Snapshots are cheap (sealing only, no Argon2), so take one right after every change.
+// Runs one at a time; a change during a running snapshot triggers one more afterwards.
+let snapRunning = false;
+let snapAgain = false;
+async function snapshotSession() {
+  clearTimeout(sessionTimer);
+  if (!S.db || !sessionEnabled()) return;
+  if (snapRunning) { snapAgain = true; return; }
+  snapRunning = true;
+  try {
+    do {
+      snapAgain = false;
+      sessionFresh = false;
+      await session.store({ db: S.db, meta: sessionMeta(), expiresAt: session.expiryFrom(S.lastActivity, S.settings.autoLockMin) });
+      sessionFresh = !snapAgain;
+    } while (snapAgain && S.db && sessionEnabled());
+  } catch {
+    sessionFresh = false;
+  } finally {
+    snapRunning = false;
+  }
+}
+function scheduleSnapshot() {
+  sessionFresh = false;
+  if (!sessionEnabled()) return;
+  clearTimeout(sessionTimer);
+  sessionTimer = setTimeout(snapshotSession, 0);
+}
+async function endSession() {
+  clearTimeout(sessionTimer);
+  sessionFresh = false;
+  try { sessionStorage.removeItem('mxpass.sel'); } catch { /* ignore */ }
+  await session.clear();
+}
+actions.sessionSetting = (on) => { if (on) snapshotSession(); else endSession(); };
+// Which group/entry is open (ids only, no secrets): kept per tab so a refresh lands in the same place.
+actions.sessionTouch = () => {
+  if (!S.db || !sessionEnabled()) return;
+  try { sessionStorage.setItem('mxpass.sel', JSON.stringify({ g: S.group?.uuid?.id || null, e: S.entry?.uuid?.id || null })); } catch { /* ignore */ }
+};
+
+async function tryRestore() {
+  if (!sessionEnabled()) { session.purgeExpired(); return false; }
+  const saved = await session.restore().catch(() => null);
+  if (!saved) return false;
+  clear(app).appendChild(h('main', { class: 'welcome' }, h('div', { class: 'welcome-card' }, logo(56), h('p', { class: 'muted' }, 'Reopening your vault…'))));
+  try {
+    const db = saved.db;
+    const m = saved.meta || {};
+    try { const sel = JSON.parse(sessionStorage.getItem('mxpass.sel') || 'null'); if (sel) { m.groupId = sel.g; m.entryId = sel.e; } } catch { /* ignore */ }
+    Object.assign(S, {
+      db, fileName: m.fileName || 'vault.kdbx', handle: saved.handle ?? null, readOnly: !!m.readOnly, dirty: !!m.dirty,
+      convertedFrom: m.convertedFrom || null, lockedBlob: null, filter: null, search: '', editing: false, lastActivity: Date.now(),
+    });
+    S.group = (m.groupId && db.getGroup(new kdbxweb.KdbxUuid(m.groupId))) || db.getDefaultGroup();
+    S.entry = m.entryId ? [...db.getDefaultGroup().allEntries()].find((e) => e.uuid.id === m.entryId) || null : null;
+    renderVault(app);
+    toast(S.entry ? `Vault reopened: ${getField(S.entry, 'Title') || 'entry'}` : 'Vault reopened', 'ok');
+    snapshotSession();
+    return true;
+  } catch {
+    await endSession();
+    return false;
+  }
+}
+
 // ---------- save / lock / close ----------
 let autoSaveTimer = null;
 function canAutoSave() {
@@ -262,6 +343,7 @@ function markDirty() {
   if (S.readOnly) return;
   S.dirty = true;
   actions.updateHeader?.();
+  scheduleSnapshot();
   if (canAutoSave()) {
     clearTimeout(autoSaveTimer);
     autoSaveTimer = setTimeout(() => { if (S.db && S.dirty) save(false, true); }, 400);
@@ -286,6 +368,7 @@ async function save(as = false, quiet = false) {
     S.dirty = false;
     S.convertedFrom = null;
     actions.updateHeader?.();
+    scheduleSnapshot();
     if (!quiet) toast(handle.download ? 'Downloaded encrypted copy' : 'Saved', 'ok');
     return true;
   } catch (e) {
@@ -300,6 +383,7 @@ async function lock() {
   closeAllModals();
   document.querySelector('.menu')?.remove();
   clearClipboard();
+  await endSession();
   if (autoSaveTimer && S.dirty && canAutoSave()) { clearTimeout(autoSaveTimer); await save(false, true); }
   try {
     S.lockedBlob = await saveDatabase(S.db); // encrypted with the current master key
@@ -312,6 +396,7 @@ async function lock() {
 }
 
 function closeVault() {
+  endSession();
   stopTimers();
   clearClipboard();
   closeAllModals();
@@ -322,8 +407,15 @@ function closeVault() {
 Object.assign(actions, { save, lock, closeVault, markDirty, canAutoSave });
 
 // ---------- global security behaviour ----------
+let lastTouch = 0;
 for (const ev of ['mousemove', 'mousedown', 'keydown', 'touchstart', 'wheel']) {
-  window.addEventListener(ev, () => (S.lastActivity = Date.now()), { passive: true });
+  window.addEventListener(ev, () => {
+    S.lastActivity = Date.now();
+    if (S.db && sessionEnabled() && S.lastActivity - lastTouch > 30000) {
+      lastTouch = S.lastActivity;
+      session.touch(session.expiryFrom(S.lastActivity, S.settings.autoLockMin));
+    }
+  }, { passive: true });
 }
 setInterval(() => {
   const m = S.settings.autoLockMin;
@@ -347,7 +439,8 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'n' && !topModal()) { e.preventDefault(); actions.addEntry?.(); }
 });
 window.addEventListener('beforeunload', (e) => {
-  if (S.dirty && !S.readOnly) { e.preventDefault(); e.returnValue = ''; }
+  // No warning when the unsaved changes are safely kept for this tab (stay-unlocked session).
+  if (S.dirty && !S.readOnly && !(sessionEnabled() && sessionFresh)) { e.preventDefault(); e.returnValue = ''; }
 });
 // Block drag-and-drop navigation; allow dropping a .kdbx/.kdb on the welcome screen.
 window.addEventListener('dragover', (e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); });
@@ -360,9 +453,7 @@ window.addEventListener('drop', async (e) => {
 });
 
 // Offline support for the hosted web app (no-op in desktop builds).
-/* global __MX_SW__, __MX_SITE__ */
-if ('serviceWorker' in navigator && location.protocol === 'https:' && !storage.isDesktop) {
-  navigator.serviceWorker.register(__MX_SW__.url, { scope: __MX_SW__.scope }).catch(() => {});
-}
+offline.init({ notify: toast });
+offline.onChange(renderNetPills);
 
-renderWelcome();
+tryRestore().then((ok) => { if (!ok) renderWelcome(); });

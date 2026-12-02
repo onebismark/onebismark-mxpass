@@ -3,7 +3,7 @@ import jsQR from 'jsqr';
 import { h, clear, icon, logo } from './dom.js';
 import {
   S, actions, VERSION, modal, closeModal, confirmBox, toast, copy, passwordInput, strengthMeter, put,
-  fmtDate, storeSettings, glyph, customIconUrl, itemIcon, themeSetting, setThemeSetting, SITE,
+  fmtDate, storeSettings, applyTheme, glyph, customIconUrl, itemIcon,
 } from './common.js';
 import {
   kdbxweb, getField, setField, changeMasterKey, generateKeyFile, getSecurity, setSecurity, recycleBin,
@@ -17,6 +17,7 @@ import { allTemplates, templatesGroup, ensureTemplatesGroup } from '../core/temp
 import { isKdb, convertKdb } from '../core/kdb.js';
 import * as storage from '../platform/storage.js';
 import * as recent from '../platform/recent.js';
+import * as offline from '../platform/offline.js';
 
 // ---------- password / passphrase generator ----------
 export function generatorModal(onUse) {
@@ -110,15 +111,32 @@ export function settingsModal() {
   modal('Settings', h('div', { class: 'stack' },
     h('h3', { class: 'sec-title' }, 'Appearance'),
     h('label', { class: 'field' }, h('span', null, 'Theme'),
-      h('select', { onchange: (e) => setThemeSetting(e.target.value) },
-        [['light', 'Off-white'], ['dark', 'Dark'], ['system', 'Match system']].map(([v, l]) => h('option', { value: v, selected: themeSetting() === v }, l))),
-      SITE ? h('small', { class: 'muted' }, 'Shared with the rest of lordbismark.me.') : null),
+      h('select', { onchange: (e) => { s.theme = e.target.value; storeSettings(); applyTheme(); } },
+        [['light', 'Off-white'], ['dark', 'Dark'], ['system', 'Match system']].map(([v, l]) => h('option', { value: v, selected: s.theme === v }, l)))),
     chk('maskPasswords', 'Hide passwords by default', () => actions.rerender?.()),
     chk('showUsernames', 'Show usernames in the entry list', () => actions.rerender?.()),
     h('h3', { class: 'sec-title' }, 'Security'),
     num('autoLockMin', 'Auto-lock after inactivity (minutes)', 0, 240, '0 turns auto-lock off. Locking keeps unsaved changes encrypted in memory.'),
     num('clipboardSec', 'Clear clipboard after (seconds)', 0, 600, '0 keeps copied values in the clipboard.'),
     chk('lockOnHide', 'Lock when the window is minimized or hidden'),
+    chk('stayUnlocked', 'Stay unlocked when the page is refreshed (until auto-lock)', (on) => actions.sessionSetting?.(on)),
+    h('small', { class: 'muted' }, 'Keeps the open vault sealed with AES-256 on this device, for this browser tab only. Your master password is never stored, and nothing is sent anywhere. Lock or Close ends it.'),
+    offline.state.supported ? [
+      h('h3', { class: 'sec-title' }, 'Offline'),
+      h('p', { class: 'muted small' }, offline.state.ready
+        ? 'MXPass is stored on this device and opens without internet. Your vault files stay wherever you keep them. Nothing is uploaded.'
+        : 'Getting MXPass ready to work offline…'),
+      h('div', { class: 'row gap wrap' },
+        offline.state.persisted
+          ? h('span', { class: 'pill ok' }, icon('check', 13), 'Offline copy kept permanently')
+          : h('button', { class: 'btn small', onclick: async (e) => {
+            const ok = await offline.requestPersist();
+            toast(ok ? 'Offline copy will be kept' : 'Your browser decides when to keep it. Installing MXPass as an app helps', ok ? 'ok' : 'warn');
+            if (ok) e.target.replaceWith(h('span', { class: 'pill ok' }, icon('check', 13), 'Offline copy kept permanently'));
+          } }, 'Keep offline copy permanently'),
+        offline.state.canInstall ? h('button', { class: 'btn small', onclick: () => offline.install() }, icon('download', 14), 'Install as app') : null,
+        offline.state.installed ? h('span', { class: 'pill ok' }, icon('check', 13), 'Installed') : null),
+    ] : null,
     h('h3', { class: 'sec-title' }, 'Files'),
     chk('autoSave', 'Auto-save changes to the file (when it can be saved in place)'),
     recent.supported ? chk('rememberRecent', 'Remember recently opened databases (file locations only)', (on) => recent.setEnabled(on)) : null,
@@ -134,7 +152,8 @@ export function aboutModal() {
       h('li', null, 'Opens KeePass KDBX 3.1 / 4.x and KeePass 1.x (.kdb) files, and saves KDBX 4, the same format KeePass, KeePassXC and KeePassDX use.'),
       h('li', null, 'Argon2id / Argon2d / AES-KDF, ChaCha20 or AES-256, HMAC-SHA256 integrity.'),
       h('li', null, 'Passwords stay XOR-protected in memory, the clipboard auto-clears, and the vault auto-locks.'),
-      h('li', null, 'No telemetry, accounts or analytics.')),
+      h('li', null, 'No telemetry, accounts or analytics. After it loads, the app is blocked from making any network request at all.'),
+      h('li', null, 'Works offline: the app is cached on your device; your vault files are never cached, copied or uploaded.')),
     h('p', { class: 'muted small' }, 'Open-source components: kdbxweb, hash-wasm, aes-js, jsQR, qrcode-generator, EFF wordlist.')));
 }
 
