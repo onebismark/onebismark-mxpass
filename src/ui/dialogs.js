@@ -3,7 +3,7 @@ import jsQR from 'jsqr';
 import { h, clear, icon, logo } from './dom.js';
 import {
   S, actions, VERSION, modal, closeModal, confirmBox, toast, copy, passwordInput, strengthMeter, put,
-  fmtDate, storeSettings, applyTheme, glyph, customIconUrl, itemIcon,
+  fmtDate, storeSettings, glyph, customIconUrl, itemIcon, themeSetting, setThemeSetting, SITE,
 } from './common.js';
 import {
   kdbxweb, getField, setField, changeMasterKey, generateKeyFile, getSecurity, setSecurity, recycleBin,
@@ -110,8 +110,9 @@ export function settingsModal() {
   modal('Settings', h('div', { class: 'stack' },
     h('h3', { class: 'sec-title' }, 'Appearance'),
     h('label', { class: 'field' }, h('span', null, 'Theme'),
-      h('select', { onchange: (e) => { s.theme = e.target.value; storeSettings(); applyTheme(); } },
-        [['light', 'Off-white'], ['dark', 'Dark'], ['system', 'Match system']].map(([v, l]) => h('option', { value: v, selected: s.theme === v }, l)))),
+      h('select', { onchange: (e) => setThemeSetting(e.target.value) },
+        [['light', 'Off-white'], ['dark', 'Dark'], ['system', 'Match system']].map(([v, l]) => h('option', { value: v, selected: themeSetting() === v }, l))),
+      SITE ? h('small', { class: 'muted' }, 'Shared with the rest of lordbismark.me.') : null),
     chk('maskPasswords', 'Hide passwords by default', () => actions.rerender?.()),
     chk('showUsernames', 'Show usernames in the entry list', () => actions.rerender?.()),
     h('h3', { class: 'sec-title' }, 'Security'),
