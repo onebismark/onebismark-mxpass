@@ -12,7 +12,8 @@
     "dist:win": "vite build && electron-builder --win --x64",
     "dist:win:portable": "vite build && electron-builder --win portable zip --x64",
     "build:tauri": "vite build --mode tauri",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "build:site": "vite build --mode site"
   },
   "keywords": [],
   "author": "Markmix Digital",

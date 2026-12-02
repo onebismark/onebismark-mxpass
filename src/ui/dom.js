@@ -98,7 +98,7 @@ export function icon(name, size = 18) {
 
 export function logo(size = 40) {
   const img = document.createElement('img');
-  img.src = './icon.svg';
+  img.src = `${import.meta.env.BASE_URL}icon.svg`;
   img.width = size;
   img.height = size;
   img.alt = 'MXPass';

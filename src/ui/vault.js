@@ -324,7 +324,7 @@ export function renderVault(app) {
           entryMoreButton(e, inBin))),
       expired ? h('div', { class: 'alert bad' }, icon('calendar', 16), `Expired on ${fmtDate(e.times.expiryTime, true)}`)
         : expiresSoon(e) ? h('div', { class: 'alert warn' }, icon('calendar', 16), `Expires on ${fmtDate(e.times.expiryTime, true)}`) : null,
-      h('div', { class: 'card' },
+      cardIfAny(
         row('Username', getField(e, 'UserName')),
         row('Password', pw, { secret: true, mono: true, always: !!pw }),
         pw ? h('div', { class: 'kv' }, h('span', { class: 'k' }, ''), h('span', { class: `strength-chip s${s.score}` }, s.label)) : null,
@@ -632,6 +632,11 @@ export function renderVault(app) {
   actions.selectGroup = selectGroup;
   actions.selectEntry = (e) => { S.entry = e; S.group = e.parentGroup; S.filter = null; S.search = ''; searchInput.value = ''; S.editing = false; renderAll(); };
   renderAll();
+}
+
+function cardIfAny(...rows) {
+  const kids = rows.flat().filter(Boolean);
+  return kids.length ? h('div', { class: 'card' }, kids) : null;
 }
 
 function placeMenu(menu, btn) {

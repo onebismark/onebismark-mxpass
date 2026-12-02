@@ -6,3 +6,4 @@ src-tauri/gen/
 *.kdbx
 *.keyx
 .DS_Store
+dist-site/
