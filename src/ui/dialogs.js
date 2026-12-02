@@ -17,6 +17,7 @@ import { allTemplates, templatesGroup, ensureTemplatesGroup } from '../core/temp
 import { isKdb, convertKdb } from '../core/kdb.js';
 import * as storage from '../platform/storage.js';
 import * as recent from '../platform/recent.js';
+import * as offline from '../platform/offline.js';
 
 // ---------- password / passphrase generator ----------
 export function generatorModal(onUse) {
@@ -118,6 +119,22 @@ export function settingsModal() {
     num('autoLockMin', 'Auto-lock after inactivity (minutes)', 0, 240, '0 turns auto-lock off. Locking keeps unsaved changes encrypted in memory.'),
     num('clipboardSec', 'Clear clipboard after (seconds)', 0, 600, '0 keeps copied values in the clipboard.'),
     chk('lockOnHide', 'Lock when the window is minimized or hidden'),
+    offline.state.supported ? [
+      h('h3', { class: 'sec-title' }, 'Offline'),
+      h('p', { class: 'muted small' }, offline.state.ready
+        ? 'MXPass is stored on this device and opens without internet. Your vault files stay wherever you keep them. Nothing is uploaded.'
+        : 'Getting MXPass ready to work offline…'),
+      h('div', { class: 'row gap wrap' },
+        offline.state.persisted
+          ? h('span', { class: 'pill ok' }, icon('check', 13), 'Offline copy kept permanently')
+          : h('button', { class: 'btn small', onclick: async (e) => {
+            const ok = await offline.requestPersist();
+            toast(ok ? 'Offline copy will be kept' : 'Your browser decides when to keep it. Installing MXPass as an app helps', ok ? 'ok' : 'warn');
+            if (ok) e.target.replaceWith(h('span', { class: 'pill ok' }, icon('check', 13), 'Offline copy kept permanently'));
+          } }, 'Keep offline copy permanently'),
+        offline.state.canInstall ? h('button', { class: 'btn small', onclick: () => offline.install() }, icon('download', 14), 'Install as app') : null,
+        offline.state.installed ? h('span', { class: 'pill ok' }, icon('check', 13), 'Installed') : null),
+    ] : null,
     h('h3', { class: 'sec-title' }, 'Files'),
     chk('autoSave', 'Auto-save changes to the file (when it can be saved in place)'),
     recent.supported ? chk('rememberRecent', 'Remember recently opened databases (file locations only)', (on) => recent.setEnabled(on)) : null,
@@ -133,7 +150,8 @@ export function aboutModal() {
       h('li', null, 'Opens KeePass KDBX 3.1 / 4.x and KeePass 1.x (.kdb) files, and saves KDBX 4, the same format KeePass, KeePassXC and KeePassDX use.'),
       h('li', null, 'Argon2id / Argon2d / AES-KDF, ChaCha20 or AES-256, HMAC-SHA256 integrity.'),
       h('li', null, 'Passwords stay XOR-protected in memory, the clipboard auto-clears, and the vault auto-locks.'),
-      h('li', null, 'No telemetry, accounts or analytics.')),
+      h('li', null, 'No telemetry, accounts or analytics. After it loads, the app is blocked from making any network request at all.'),
+      h('li', null, 'Works offline: the app is cached on your device; your vault files are never cached, copied or uploaded.')),
     h('p', { class: 'muted small' }, 'Open-source components: kdbxweb, hash-wasm, aes-js, jsQR, qrcode-generator, EFF wordlist.')));
 }
 

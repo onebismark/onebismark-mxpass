@@ -12,9 +12,33 @@ import { strength } from './core/health.js';
 import { generatePassphrase } from './core/generator.js';
 import * as storage from './platform/storage.js';
 import * as recent from './platform/recent.js';
+import * as offline from './platform/offline.js';
 
 const app = document.getElementById('app');
 applyTheme();
+
+// ---------- offline status (welcome screen + top bar) ----------
+let welcomeNet = null;
+function netPills() {
+  const st = offline.state;
+  return [
+    !st.online ? h('span', { class: 'pill offline', title: 'No internet connection. MXPass keeps working.' }, icon('wifi', 13), 'Offline') : null,
+    st.supported && st.ready && st.online ? h('span', { class: 'pill ok', title: 'MXPass is saved on this device and works without internet.' }, icon('check', 13), 'Works offline') : null,
+    st.updateReady ? h('button', { class: 'pill update', title: 'A new version is ready', onclick: () => {
+      if (S.db && S.dirty) return toast('Save your vault first, then update', 'warn');
+      offline.applyUpdate();
+    } }, icon('refresh', 13), 'Update ready: reload') : null,
+    st.canInstall ? h('button', { class: 'pill', title: 'Install MXPass as an app on this device', onclick: () => offline.install() }, icon('download', 13), 'Install app') : null,
+  ];
+}
+function renderNetPills() {
+  for (const el of [welcomeNet, document.querySelector('.top-net')]) {
+    if (!el || !el.isConnected) continue;
+    clear(el);
+    put(el, netPills());
+  }
+}
+actions.renderNetPills = renderNetPills;
 
 // ---------- welcome ----------
 async function renderWelcome() {
@@ -34,6 +58,7 @@ async function renderWelcome() {
           h('button', { class: 'btn primary big', onclick: openFlow }, icon('open'), 'Open database'),
           h('button', { class: 'btn big', onclick: createFlow }, icon('plus'), 'Create new database')),
         recentBox,
+        h('div', { class: 'net-row', ref: (el) => (welcomeNet = el) }),
         h('ul', { class: 'facts' },
           h('li', null, icon('shield', 16), 'KeePass KDBX & .kdb files, works with KeePass, KeePassXC and KeePassDX'),
           h('li', null, icon('key', 16), 'Argon2id key derivation + ChaCha20 / AES-256 encryption'),
@@ -42,6 +67,7 @@ async function renderWelcome() {
           ? h('p', { class: 'note' }, 'This browser can\'t save over files directly, so saving downloads a new copy of your .kdbx. Chrome, Edge or the desktop app can save in place.')
           : null),
       footer()));
+  renderNetPills();
   if (S.settings.rememberRecent && recent.supported) {
     const items = await recent.list();
     if (items.length && S.screen === 'welcome') {
@@ -334,9 +360,7 @@ window.addEventListener('drop', async (e) => {
 });
 
 // Offline support for the hosted web app (no-op in desktop builds).
-/* global __MX_SW__, __MX_SITE__ */
-if ('serviceWorker' in navigator && location.protocol === 'https:' && !storage.isDesktop) {
-  navigator.serviceWorker.register(__MX_SW__.url, { scope: __MX_SW__.scope }).catch(() => {});
-}
+offline.init({ notify: toast });
+offline.onChange(renderNetPills);
 
 renderWelcome();

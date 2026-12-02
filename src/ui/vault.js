@@ -45,6 +45,7 @@ export function renderVault(app) {
     h('div', { class: 'search-wrap' }, icon('search', 16), searchInput,
       h('button', { class: 'icon-btn small search-opts', title: 'Search options', onclick: () => searchOptionsModal(renderList) }, icon('filter', 15))),
     h('div', { class: 'top-actions' },
+      h('span', { class: 'top-net' }),
       ro ? null : saveBtnEl,
       h('button', { class: 'icon-btn', title: 'Password generator', onclick: () => generatorModal() }, icon('dice')),
       h('button', { class: 'icon-btn', title: 'Password health', onclick: healthModal }, icon('shield')),
@@ -55,6 +56,7 @@ export function renderVault(app) {
   const list = h('section', { class: 'list' });
   const detail = h('section', { class: 'detail' });
   clear(app).appendChild(h('div', { class: 'vault' }, top, h('div', { class: 'panes' }, sidebar, list, detail)));
+  actions.renderNetPills?.();
 
   function updateHeader() {
     saveBtnEl.classList.toggle('dirty', S.dirty);
