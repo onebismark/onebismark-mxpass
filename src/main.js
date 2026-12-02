@@ -268,20 +268,33 @@ function sessionMeta() {
     groupId: S.group?.uuid?.id || null, entryId: S.entry?.uuid?.id || null, handleObj: S.handle,
   };
 }
+// Snapshots are cheap (sealing only, no Argon2), so take one right after every change.
+// Runs one at a time; a change during a running snapshot triggers one more afterwards.
+let snapRunning = false;
+let snapAgain = false;
 async function snapshotSession() {
   clearTimeout(sessionTimer);
   if (!S.db || !sessionEnabled()) return;
+  if (snapRunning) { snapAgain = true; return; }
+  snapRunning = true;
   try {
-    const blob = await saveDatabase(S.db); // encrypted with the master key
-    if (!S.db) return;
-    await session.store({ db: S.db, blob, meta: sessionMeta(), expiresAt: session.expiryFrom(S.lastActivity, S.settings.autoLockMin) });
-    sessionFresh = true;
-  } catch { sessionFresh = false; }
+    do {
+      snapAgain = false;
+      sessionFresh = false;
+      await session.store({ db: S.db, meta: sessionMeta(), expiresAt: session.expiryFrom(S.lastActivity, S.settings.autoLockMin) });
+      sessionFresh = !snapAgain;
+    } while (snapAgain && S.db && sessionEnabled());
+  } catch {
+    sessionFresh = false;
+  } finally {
+    snapRunning = false;
+  }
 }
-function scheduleSnapshot(delay = 1200) {
+function scheduleSnapshot() {
   sessionFresh = false;
+  if (!sessionEnabled()) return;
   clearTimeout(sessionTimer);
-  if (sessionEnabled()) sessionTimer = setTimeout(snapshotSession, delay);
+  sessionTimer = setTimeout(snapshotSession, 0);
 }
 async function endSession() {
   clearTimeout(sessionTimer);
@@ -302,7 +315,7 @@ async function tryRestore() {
   if (!saved) return false;
   clear(app).appendChild(h('main', { class: 'welcome' }, h('div', { class: 'welcome-card' }, logo(56), h('p', { class: 'muted' }, 'Reopening your vault…'))));
   try {
-    const db = await openDatabase(saved.blob, saved.credentials);
+    const db = saved.db;
     const m = saved.meta || {};
     try { const sel = JSON.parse(sessionStorage.getItem('mxpass.sel') || 'null'); if (sel) { m.groupId = sel.g; m.entryId = sel.e; } } catch { /* ignore */ }
     Object.assign(S, {
@@ -355,7 +368,7 @@ async function save(as = false, quiet = false) {
     S.dirty = false;
     S.convertedFrom = null;
     actions.updateHeader?.();
-    scheduleSnapshot(200);
+    scheduleSnapshot();
     if (!quiet) toast(handle.download ? 'Downloaded encrypted copy' : 'Saved', 'ok');
     return true;
   } catch (e) {

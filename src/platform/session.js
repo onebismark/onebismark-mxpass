@@ -1,13 +1,14 @@
 // "Stay unlocked across refreshes" (like KeePassDX quick unlock), designed so nothing readable
 // is ever stored:
-//  - Saved: the vault in its normal encrypted KDBX form, plus one-way hashes of the master
-//    password / key file (never the password itself), all sealed with AES-256-GCM.
+//  - Saved: the open vault's contents plus one-way hashes of the master password / key file
+//    (never the password itself) and its security settings, sealed together with AES-256-GCM.
+//    (Sealing is near-instant, so the saved copy is always up to date: no slow Argon2 run per change.)
 //  - The sealing key is a non-extractable WebCrypto key: the browser can use it but nobody can
 //    read it out, including MXPass.
 //  - It's tied to this browser tab (sessionStorage id) and expires when the vault would have
 //    auto-locked. Lock, Close, auto-lock or closing the tab end it; expired leftovers are deleted.
 // Everything stays on this device. Nothing is sent anywhere.
-import { kdbxweb, ProtectedValue } from '../core/vault.js';
+import { kdbxweb, ProtectedValue, getSecurity, setSecurity } from '../core/vault.js';
 
 const DB_NAME = 'mxpass-session';
 const STORE = 'kv';
@@ -55,8 +56,8 @@ export function expiryFrom(lastActivity, autoLockMin) {
   return lastActivity + (autoLockMin > 0 ? autoLockMin * 60000 : MAX_MS);
 }
 
-/** Save the open vault so a refresh of this tab can reopen it. `blob` = encrypted KDBX bytes. */
-export async function store({ db, blob, meta, expiresAt }) {
+/** Save the open vault so a refresh of this tab can reopen it. */
+export async function store({ db, meta, expiresAt }) {
   if (!supported) return;
   let id = tabId();
   if (!id) {
@@ -70,12 +71,14 @@ export async function store({ db, blob, meta, expiresAt }) {
     pw: c.passwordHash ? Array.from(c.passwordHash.getBinary()) : null,
     kf: c.keyFileHash ? Array.from(c.keyFileHash.getBinary()) : null,
     meta: plainMeta,
+    security: getSecurity(db),
   };
+  const xml = await db.saveXml();
   const key = await sealingKey(true);
   const iv1 = crypto.getRandomValues(new Uint8Array(12));
   const iv2 = crypto.getRandomValues(new Uint8Array(12));
   const secret = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv1 }, key, new TextEncoder().encode(JSON.stringify(payload)));
-  const vault = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv2 }, key, blob);
+  const vault = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv2 }, key, new TextEncoder().encode(xml));
   payload.pw?.fill(0); payload.kf?.fill(0);
   const rec = { iv1, secret, iv2, vault, handle: handleObj, expiresAt };
   try {
@@ -97,7 +100,7 @@ export async function touch(expiresAt) {
   } catch { /* ignore */ }
 }
 
-/** Reopen the vault saved for this tab, if any and not expired. Returns { blob, credentials, meta, handle } or null. */
+/** Reopen the vault saved for this tab, if any and not expired. Returns { db, meta, handle } or null. */
 export async function restore() {
   if (!supported) return null;
   await purgeExpired();
@@ -110,11 +113,14 @@ export async function restore() {
   if (!key) { await clear(); return null; }
   try {
     const payload = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: rec.iv1 }, key, rec.secret)));
-    const blob = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: rec.iv2 }, key, rec.vault);
+    const xml = new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: rec.iv2 }, key, rec.vault));
     const credentials = new kdbxweb.Credentials(null, null);
     if (payload.pw) credentials.passwordHash = ProtectedValue.fromBinary(new Uint8Array(payload.pw));
     if (payload.kf) credentials.keyFileHash = ProtectedValue.fromBinary(new Uint8Array(payload.kf));
-    return { blob, credentials, meta: payload.meta, handle: rec.handle };
+    const db = await kdbxweb.Kdbx.loadXml(xml, credentials);
+    // Re-apply the file's own encryption settings (loading from XML resets them to weak defaults).
+    if (payload.security) setSecurity(db, payload.security);
+    return { db, meta: payload.meta, handle: rec.handle };
   } catch {
     await clear();
     return null;
