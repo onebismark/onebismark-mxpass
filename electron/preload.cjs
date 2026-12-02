@@ -1,9 +1,14 @@
-// Minimal, typed bridge. The renderer gets these four functions and nothing else.
+// Minimal, typed bridge. The renderer gets these functions and nothing else.
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('mxpassNative', {
   openDatabase: () => ipcRenderer.invoke('mx:open'),
   saveDatabase: (path, data) => ipcRenderer.invoke('mx:save', String(path), data),
-  saveAs: (name, data, kind) => ipcRenderer.invoke('mx:saveAs', String(name), data, kind === 'key' ? 'key' : 'kdbx'),
+  saveAs: (name, data, kind) => ipcRenderer.invoke('mx:saveAs', String(name), data, ['key', 'any'].includes(kind) ? kind : 'kdbx'),
   openExternal: (url) => ipcRenderer.invoke('mx:openExternal', String(url)),
+  recentList: () => ipcRenderer.invoke('mx:recentList'),
+  openRecent: (path) => ipcRenderer.invoke('mx:openRecent', String(path)),
+  recentRemove: (path) => ipcRenderer.invoke('mx:recentRemove', String(path)),
+  recentClear: () => ipcRenderer.invoke('mx:recentClear'),
+  recentSetEnabled: (on) => ipcRenderer.invoke('mx:recentSetEnabled', !!on),
 });
