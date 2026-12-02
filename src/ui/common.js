@@ -8,7 +8,7 @@ export const VERSION = '1.1.0';
 // ---------- settings (non-secret, stored locally) ----------
 export const DEFAULT_SETTINGS = {
   theme: 'system', // 'light' (off-white) | 'dark' | 'system'
-  autoLockMin: 5, clipboardSec: 20, lockOnHide: false, autoSave: true, rememberRecent: true,
+  autoLockMin: 5, clipboardSec: 20, lockOnHide: false, autoSave: true, rememberRecent: true, stayUnlocked: true,
   maskPasswords: true, showUsernames: true,
   sort: 'title', sortDesc: false,
   search: { title: true, username: true, url: true, notes: true, custom: true, tags: true, caseSensitive: false, regex: false, currentGroup: false, includeBin: false },

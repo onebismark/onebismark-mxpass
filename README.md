@@ -50,6 +50,7 @@ MXPass covers the KeePassDX feature set on desktop and web:
 - **Passphrase generator** (EFF long wordlist, separator, case, optional digit)
 - **Password health:** weak, reused, empty and old passwords, checked on your device
 - Auto-lock on inactivity, lock when minimized, clipboard auto-clear, hide passwords by default
+- **Stay unlocked across refreshes** (on by default, until auto-lock): reloading the page reopens your vault without the password, in that browser tab only. Only the still-encrypted vault and one-way key hashes are kept, sealed with a non-extractable AES-256-GCM key. The master password is never stored, and Lock, Close, auto-lock or closing the tab end it
 
 **Look**
 - **Off-white and dark themes** with a one-click toggle (or match the system), responsive layout

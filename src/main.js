@@ -6,13 +6,14 @@ import {
   clearClipboard, applyTheme, themeToggle, escapeTop, topModal,
 } from './ui/common.js';
 import { renderVault, stopTimers } from './ui/vault.js';
-import { createDatabase, openDatabase, saveDatabase, makeCredentials, generateKeyFile, KDF_PRESETS } from './core/vault.js';
+import { createDatabase, openDatabase, saveDatabase, makeCredentials, generateKeyFile, KDF_PRESETS, kdbxweb, getField } from './core/vault.js';
 import { isKdb, convertKdb } from './core/kdb.js';
 import { strength } from './core/health.js';
 import { generatePassphrase } from './core/generator.js';
 import * as storage from './platform/storage.js';
 import * as recent from './platform/recent.js';
 import * as offline from './platform/offline.js';
+import * as session from './platform/session.js';
 
 const app = document.getElementById('app');
 applyTheme();
@@ -130,6 +131,7 @@ function renderUnlock({ name, data, handle, fromLock = false }) {
       S.search = '';
       S.lastActivity = Date.now();
       renderVault(app);
+      snapshotSession();
       if (legacy) toast('KeePass 1.x database converted. Save it to create the .kdbx file', 'warn');
       else if (readOnly && !fromLock) toast('Opened read-only');
     } catch (ex) {
@@ -208,6 +210,7 @@ function createFlow() {
       });
       if (S.handle && S.settings.rememberRecent) recent.add(S.handle, S.fileName);
       renderVault(app);
+      snapshotSession();
       toast(handle ? 'Vault created and saved' : 'Vault created. Remember to save it', handle ? 'ok' : 'warn');
     } catch (ex) {
       err.textContent = ex.message || String(ex);
@@ -253,6 +256,71 @@ function createFlow() {
       h('button', { type: 'submit', class: 'btn primary' }, 'Create & save'))));
 }
 
+// ---------- stay unlocked across refreshes ----------
+let sessionTimer = null;
+let sessionFresh = false; // true when the saved session matches the vault in memory
+function sessionEnabled() {
+  return S.settings.stayUnlocked && session.supported;
+}
+function sessionMeta() {
+  return {
+    fileName: S.fileName, readOnly: S.readOnly, dirty: S.dirty, convertedFrom: S.convertedFrom,
+    groupId: S.group?.uuid?.id || null, entryId: S.entry?.uuid?.id || null, handleObj: S.handle,
+  };
+}
+async function snapshotSession() {
+  clearTimeout(sessionTimer);
+  if (!S.db || !sessionEnabled()) return;
+  try {
+    const blob = await saveDatabase(S.db); // encrypted with the master key
+    if (!S.db) return;
+    await session.store({ db: S.db, blob, meta: sessionMeta(), expiresAt: session.expiryFrom(S.lastActivity, S.settings.autoLockMin) });
+    sessionFresh = true;
+  } catch { sessionFresh = false; }
+}
+function scheduleSnapshot(delay = 1200) {
+  sessionFresh = false;
+  clearTimeout(sessionTimer);
+  if (sessionEnabled()) sessionTimer = setTimeout(snapshotSession, delay);
+}
+async function endSession() {
+  clearTimeout(sessionTimer);
+  sessionFresh = false;
+  try { sessionStorage.removeItem('mxpass.sel'); } catch { /* ignore */ }
+  await session.clear();
+}
+actions.sessionSetting = (on) => { if (on) snapshotSession(); else endSession(); };
+// Which group/entry is open (ids only, no secrets): kept per tab so a refresh lands in the same place.
+actions.sessionTouch = () => {
+  if (!S.db || !sessionEnabled()) return;
+  try { sessionStorage.setItem('mxpass.sel', JSON.stringify({ g: S.group?.uuid?.id || null, e: S.entry?.uuid?.id || null })); } catch { /* ignore */ }
+};
+
+async function tryRestore() {
+  if (!sessionEnabled()) { session.purgeExpired(); return false; }
+  const saved = await session.restore().catch(() => null);
+  if (!saved) return false;
+  clear(app).appendChild(h('main', { class: 'welcome' }, h('div', { class: 'welcome-card' }, logo(56), h('p', { class: 'muted' }, 'Reopening your vault…'))));
+  try {
+    const db = await openDatabase(saved.blob, saved.credentials);
+    const m = saved.meta || {};
+    try { const sel = JSON.parse(sessionStorage.getItem('mxpass.sel') || 'null'); if (sel) { m.groupId = sel.g; m.entryId = sel.e; } } catch { /* ignore */ }
+    Object.assign(S, {
+      db, fileName: m.fileName || 'vault.kdbx', handle: saved.handle ?? null, readOnly: !!m.readOnly, dirty: !!m.dirty,
+      convertedFrom: m.convertedFrom || null, lockedBlob: null, filter: null, search: '', editing: false, lastActivity: Date.now(),
+    });
+    S.group = (m.groupId && db.getGroup(new kdbxweb.KdbxUuid(m.groupId))) || db.getDefaultGroup();
+    S.entry = m.entryId ? [...db.getDefaultGroup().allEntries()].find((e) => e.uuid.id === m.entryId) || null : null;
+    renderVault(app);
+    toast(S.entry ? `Vault reopened: ${getField(S.entry, 'Title') || 'entry'}` : 'Vault reopened', 'ok');
+    snapshotSession();
+    return true;
+  } catch {
+    await endSession();
+    return false;
+  }
+}
+
 // ---------- save / lock / close ----------
 let autoSaveTimer = null;
 function canAutoSave() {
@@ -262,6 +330,7 @@ function markDirty() {
   if (S.readOnly) return;
   S.dirty = true;
   actions.updateHeader?.();
+  scheduleSnapshot();
   if (canAutoSave()) {
     clearTimeout(autoSaveTimer);
     autoSaveTimer = setTimeout(() => { if (S.db && S.dirty) save(false, true); }, 400);
@@ -286,6 +355,7 @@ async function save(as = false, quiet = false) {
     S.dirty = false;
     S.convertedFrom = null;
     actions.updateHeader?.();
+    scheduleSnapshot(200);
     if (!quiet) toast(handle.download ? 'Downloaded encrypted copy' : 'Saved', 'ok');
     return true;
   } catch (e) {
@@ -300,6 +370,7 @@ async function lock() {
   closeAllModals();
   document.querySelector('.menu')?.remove();
   clearClipboard();
+  await endSession();
   if (autoSaveTimer && S.dirty && canAutoSave()) { clearTimeout(autoSaveTimer); await save(false, true); }
   try {
     S.lockedBlob = await saveDatabase(S.db); // encrypted with the current master key
@@ -312,6 +383,7 @@ async function lock() {
 }
 
 function closeVault() {
+  endSession();
   stopTimers();
   clearClipboard();
   closeAllModals();
@@ -322,8 +394,15 @@ function closeVault() {
 Object.assign(actions, { save, lock, closeVault, markDirty, canAutoSave });
 
 // ---------- global security behaviour ----------
+let lastTouch = 0;
 for (const ev of ['mousemove', 'mousedown', 'keydown', 'touchstart', 'wheel']) {
-  window.addEventListener(ev, () => (S.lastActivity = Date.now()), { passive: true });
+  window.addEventListener(ev, () => {
+    S.lastActivity = Date.now();
+    if (S.db && sessionEnabled() && S.lastActivity - lastTouch > 30000) {
+      lastTouch = S.lastActivity;
+      session.touch(session.expiryFrom(S.lastActivity, S.settings.autoLockMin));
+    }
+  }, { passive: true });
 }
 setInterval(() => {
   const m = S.settings.autoLockMin;
@@ -347,7 +426,8 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'n' && !topModal()) { e.preventDefault(); actions.addEntry?.(); }
 });
 window.addEventListener('beforeunload', (e) => {
-  if (S.dirty && !S.readOnly) { e.preventDefault(); e.returnValue = ''; }
+  // No warning when the unsaved changes are safely kept for this tab (stay-unlocked session).
+  if (S.dirty && !S.readOnly && !(sessionEnabled() && sessionFresh)) { e.preventDefault(); e.returnValue = ''; }
 });
 // Block drag-and-drop navigation; allow dropping a .kdbx/.kdb on the welcome screen.
 window.addEventListener('dragover', (e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); });
@@ -363,4 +443,4 @@ window.addEventListener('drop', async (e) => {
 offline.init({ notify: toast });
 offline.onChange(renderNetPills);
 
-renderWelcome();
+tryRestore().then((ok) => { if (!ok) renderWelcome(); });

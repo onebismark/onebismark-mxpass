@@ -119,6 +119,8 @@ export function settingsModal() {
     num('autoLockMin', 'Auto-lock after inactivity (minutes)', 0, 240, '0 turns auto-lock off. Locking keeps unsaved changes encrypted in memory.'),
     num('clipboardSec', 'Clear clipboard after (seconds)', 0, 600, '0 keeps copied values in the clipboard.'),
     chk('lockOnHide', 'Lock when the window is minimized or hidden'),
+    chk('stayUnlocked', 'Stay unlocked when the page is refreshed (until auto-lock)', (on) => actions.sessionSetting?.(on)),
+    h('small', { class: 'muted' }, 'Keeps the open vault, still encrypted, for this browser tab only. Your master password is never stored. Lock or Close ends it.'),
     offline.state.supported ? [
       h('h3', { class: 'sec-title' }, 'Offline'),
       h('p', { class: 'muted small' }, offline.state.ready

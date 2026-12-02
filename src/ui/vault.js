@@ -253,7 +253,7 @@ export function renderVault(app) {
         class: `entry ${S.entry === e ? 'active' : ''} ${expired ? 'expired' : ''}`, role: 'option',
         draggable: ro ? null : 'true',
         ondragstart: () => (dragItem = e),
-        onclick: () => { S.entry = e; S.editing = false; renderList(); renderDetail(); },
+        onclick: () => { S.entry = e; S.editing = false; renderList(); renderDetail(); actions.sessionTouch?.(); },
         ondblclick: () => copy(getField(e, 'Password'), 'Password'),
       },
       itemIcon(db, e),
@@ -548,7 +548,7 @@ export function renderVault(app) {
     detail.querySelector('input')?.focus();
   }
 
-  function renderAll() { updateHeader(); renderTree(); renderList(); renderDetail(); }
+  function renderAll() { updateHeader(); renderTree(); renderList(); renderDetail(); actions.sessionTouch?.(); }
 
   function selectGroup(g) {
     S.group = g; S.filter = null; S.entry = null; S.editing = false; S.search = ''; searchInput.value = '';
