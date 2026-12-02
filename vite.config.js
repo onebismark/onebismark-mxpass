@@ -1,5 +1,40 @@
 import { defineConfig } from 'vite';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const here = (p) => fileURLToPath(new URL(p, import.meta.url));
+
+// Site build only: scope every MXPass rule under .mxp and rename MXPass's CSS variables to --mx-*,
+// so MXPass can't restyle lordbismark.me (and vice versa). Token values then come from the
+// site's own variables (src/site-theme.css), so the site's theme and dashboard colours apply.
+function scopeForSite() {
+  const THEME_BLOCK = /^(:root\s*,\s*)?\[data-theme="(dark|light)"\]$/;
+  const prefixVars = (v) => v.replace(/var\(--(?!mx-)([\w-]+)/g, 'var(--mx-$1');
+  const scopeSel = (sel) => sel.split(',').map((part) => {
+    const x = part.trim();
+    if (!x) return x;
+    if (x === ':root' || x === 'html' || x === 'body' || x === 'html, body') return '.mxp';
+    if (x.startsWith('.mxp')) return x;
+    if (x === '*') return '.mxp *';
+    return `.mxp ${x}`;
+  }).join(', ');
+  return {
+    postcssPlugin: 'mxpass-scope-for-site',
+    Once(root) {
+      if (/site-theme\.css$/.test(root.source?.input?.file || '')) return;
+      root.walkRules((rule) => {
+        if (rule.parent?.type === 'atrule' && /keyframes$/i.test(rule.parent.name)) return;
+        if (THEME_BLOCK.test(rule.selector.trim()) || rule.selector.trim() === 'html') { rule.remove(); return; }
+        rule.selector = scopeSel(rule.selector);
+      });
+      root.walkDecls((d) => {
+        if (d.prop.startsWith('--') && !d.prop.startsWith('--mx-')) d.prop = `--mx-${d.prop.slice(2)}`;
+        if (d.value.includes('var(--')) d.value = prefixVars(d.value);
+      });
+    },
+  };
+}
+scopeForSite.postcss = true;
 
 // Strict CSP for production builds. No outside hosts: connect-src is limited to the app's own origin.
 // 'wasm-unsafe-eval' is needed only to compile the bundled Argon2 WebAssembly.
@@ -25,8 +60,8 @@ const SITE_BASE = '/tools/mxpass/';
 const SITE_PAGE = '/tools/mxpass';
 
 function targetFor(mode) {
-  if (mode === 'site') return { base: SITE_BASE, page: SITE_PAGE, swFile: 'mxpass-sw.js', swUrl: '/tools/mxpass-sw.js', swScope: SITE_PAGE, outDir: 'dist-site' };
-  return { base: './', page: './', swFile: 'sw.js', swUrl: './sw.js', swScope: './', outDir: 'dist' };
+  if (mode === 'site') return { site: true, base: SITE_BASE, page: SITE_PAGE, swFile: 'mxpass-sw.js', swUrl: '/tools/mxpass-sw.js', swScope: SITE_PAGE, outDir: 'dist-site' };
+  return { site: false, base: './', page: './', swFile: 'sw.js', swUrl: './sw.js', swScope: './', outDir: 'dist' };
 }
 
 function securityPlugin(isTauri, t) {
@@ -62,6 +97,23 @@ function securityPlugin(isTauri, t) {
           ],
         }, null, 2),
       });
+      if (t.site) {
+        // Loaded in <head> before first paint on lordbismark.me: applies the site's saved theme,
+        // exactly like the site's own (inline) snippet, which the MXPass page's CSP doesn't allow.
+        this.emitFile({
+          type: 'asset',
+          fileName: 'site-boot.js',
+          source: `(function () {
+  var t = null;
+  try { t = localStorage.getItem('theme'); } catch (e) {}
+  if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', t);
+  var m = document.getElementById('meta-theme-color');
+  if (m) m.setAttribute('content', m.getAttribute('data-' + t) || (t === 'light' ? '#f5f3ee' : '#09090e'));
+})();
+`,
+        });
+      }
       // Offline service worker: precaches the build, only answers requests inside its own scope.
       const files = Object.keys(bundle).filter((f) => !f.endsWith('.map') && f !== 'index.html');
       const assets = [t.page, ...files.map(url), url('icon.svg'), url('icon-192.png'), url('icon-512.png'), url('manifest.webmanifest')];
@@ -79,11 +131,19 @@ self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) =
 self.addEventListener('fetch', (e) => {
   const u = new URL(e.request.url);
   if (e.request.method !== 'GET' || u.origin !== location.origin || !u.href.startsWith(SCOPE)) return;
-  const isPage = e.request.mode === 'navigate';
-  e.respondWith(caches.match(isPage ? PAGE : e.request, { ignoreSearch: true }).then((r) => r || fetch(e.request).then((res) => {
-    if (res.ok && res.type === 'basic' && !isPage) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
+  if (e.request.mode === 'navigate') {
+    // Page: network first (so site/app updates show immediately), cached copy when offline.
+    e.respondWith(fetch(e.request).then((res) => {
+      if (res.ok && res.type === 'basic') { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(PAGE, copy)); }
+      return res;
+    }).catch(() => caches.match(PAGE)));
+    return;
+  }
+  // Hashed assets: cache first.
+  e.respondWith(caches.match(e.request, { ignoreSearch: true }).then((r) => r || fetch(e.request).then((res) => {
+    if (res.ok && res.type === 'basic') { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
     return res;
-  }).catch(() => caches.match(PAGE))));
+  })));
 });
 `,
       });
@@ -96,6 +156,10 @@ export default defineConfig(({ mode }) => {
   return {
     base: t.base,
     plugins: [securityPlugin(mode === 'tauri', t)],
+    resolve: {
+      alias: { 'mxpass:site-css': t.site ? here('./src/site-theme.css') : here('./src/empty.css') },
+    },
+    css: t.site ? { postcss: { plugins: [scopeForSite()] } } : undefined,
     define: {
       __MX_SW__: JSON.stringify({ url: t.swUrl, scope: t.swScope }),
       __MX_SITE__: JSON.stringify(mode === 'site'),
