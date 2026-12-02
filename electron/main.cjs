@@ -1,0 +1,164 @@
+// MXPass desktop (Electron) main process. Hardened:
+//  - renderer is sandboxed, context-isolated, no Node integration
+//  - only 4 IPC calls exposed (open, save, saveAs, openExternal), all validated
+//  - no navigation, no new windows, all permission requests denied except clipboard writes
+//  - strict CSP header on every response; no network requests are made by the app
+//  - atomic file writes (temp file + rename) so a crash can never corrupt a vault
+const { app, BrowserWindow, ipcMain, dialog, shell, session, Menu } = require('electron');
+const path = require('node:path');
+const fs = require('node:fs/promises');
+
+const CSP = [
+  "default-src 'none'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "style-src 'self'",
+  "img-src 'self' data: blob:",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "object-src 'none'",
+].join('; ');
+
+// Paths the user picked via a native dialog during this session. Saves are only allowed to these.
+const allowedPaths = new Set();
+let win = null;
+
+// Process-wide sandbox. (--no-sandbox is only used for automated tests in a root container.)
+if (!process.argv.includes('--no-sandbox')) app.enableSandbox();
+if (!app.requestSingleInstanceLock()) app.quit();
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 420,
+    minHeight: 560,
+    title: 'MXPass',
+    backgroundColor: '#0b0e17',
+    autoHideMenuBar: true,
+    icon: path.join(__dirname, 'icon.png'),
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      spellcheck: false,
+      devTools: !app.isPackaged,
+      navigateOnDragDrop: false,
+    },
+  });
+  win.once('ready-to-show', () => win.show());
+  win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+
+  // Unsaved-changes guard: the renderer sets beforeunload when dirty.
+  win.webContents.on('will-prevent-unload', (event) => {
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'warning',
+      buttons: ['Close without saving', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+      title: 'Unsaved changes',
+      message: 'Your vault has unsaved changes.',
+      detail: 'If you close now, those changes will be lost.',
+    });
+    if (choice === 0) event.preventDefault(); // allow unload
+  });
+}
+
+app.whenReady().then(() => {
+  Menu.setApplicationMenu(null);
+  const ses = session.defaultSession;
+  ses.webRequest.onHeadersReceived((details, cb) => {
+    cb({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [CSP], 'X-Content-Type-Options': ['nosniff'] } });
+  });
+  // Block every outbound network request: the app is file:// only.
+  ses.webRequest.onBeforeRequest((details, cb) => {
+    const ok = details.url.startsWith('file://') || details.url.startsWith('devtools://') || details.url.startsWith('data:') || details.url.startsWith('blob:');
+    cb({ cancel: !ok });
+  });
+  ses.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'clipboard-sanitized-write'));
+  ses.setPermissionCheckHandler((_wc, permission) => permission === 'clipboard-sanitized-write');
+  createWindow();
+});
+
+app.on('second-instance', () => {
+  if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
+});
+app.on('window-all-closed', () => app.quit());
+
+app.on('web-contents-created', (_e, contents) => {
+  contents.on('will-navigate', (ev) => ev.preventDefault());
+  contents.on('will-attach-webview', (ev) => ev.preventDefault());
+  contents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+});
+
+// ---------- IPC ----------
+function fromTrustedFrame(event) {
+  const url = event.senderFrame?.url || '';
+  return url.startsWith('file://') && event.sender === win?.webContents;
+}
+
+function toBuffer(data) {
+  if (data instanceof ArrayBuffer) return Buffer.from(data);
+  if (ArrayBuffer.isView(data)) return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  throw new Error('Invalid data');
+}
+
+async function atomicWrite(file, buf) {
+  const tmp = `${file}.mxpass-tmp-${process.pid}`;
+  const fh = await fs.open(tmp, 'w', 0o600);
+  try {
+    await fh.writeFile(buf);
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+  await fs.rename(tmp, file);
+}
+
+ipcMain.handle('mx:open', async (event) => {
+  if (!fromTrustedFrame(event)) throw new Error('blocked');
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Open KeePass database',
+    properties: ['openFile'],
+    filters: [{ name: 'KeePass database', extensions: ['kdbx'] }, { name: 'All files', extensions: ['*'] }],
+  });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const file = r.filePaths[0];
+  const data = await fs.readFile(file);
+  allowedPaths.add(file);
+  return { name: path.basename(file), path: file, handle: file, data: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) };
+});
+
+ipcMain.handle('mx:save', async (event, file, data) => {
+  if (!fromTrustedFrame(event)) throw new Error('blocked');
+  if (typeof file !== 'string' || !allowedPaths.has(file)) throw new Error('Choose where to save first (Save as…).');
+  await atomicWrite(file, toBuffer(data));
+  return true;
+});
+
+ipcMain.handle('mx:saveAs', async (event, suggestedName, data, kind) => {
+  if (!fromTrustedFrame(event)) throw new Error('blocked');
+  const isKey = kind === 'key';
+  const safeName = String(suggestedName || (isKey ? 'mxpass.keyx' : 'vault.kdbx')).replace(/[\\/:*?"<>|]/g, '_');
+  const r = await dialog.showSaveDialog(win, {
+    title: isKey ? 'Save key file' : 'Save KeePass database',
+    defaultPath: path.join(app.getPath('documents'), safeName),
+    filters: isKey ? [{ name: 'KeePass key file', extensions: ['keyx'] }] : [{ name: 'KeePass database', extensions: ['kdbx'] }],
+  });
+  if (r.canceled || !r.filePath) return null;
+  await atomicWrite(r.filePath, toBuffer(data));
+  if (!isKey) allowedPaths.add(r.filePath);
+  return r.filePath;
+});
+
+ipcMain.handle('mx:openExternal', async (event, url) => {
+  if (!fromTrustedFrame(event)) throw new Error('blocked');
+  if (typeof url === 'string' && /^https?:\/\//i.test(url)) await shell.openExternal(url);
+});
