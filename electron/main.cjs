@@ -1,12 +1,13 @@
 // MXPass desktop (Electron) main process. Hardened:
 //  - renderer is sandboxed, context-isolated, no Node integration
-//  - only 4 IPC calls exposed (open, save, saveAs, openExternal), all validated
+//  - a small, validated IPC surface (open/save/saveAs, recent list, openExternal)
 //  - no navigation, no new windows, all permission requests denied except clipboard writes
 //  - strict CSP header on every response; no network requests are made by the app
 //  - atomic file writes (temp file + rename) so a crash can never corrupt a vault
 const { app, BrowserWindow, ipcMain, dialog, shell, session, Menu } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
+const fsSync = require('node:fs');
 
 const CSP = [
   "default-src 'none'",
@@ -20,8 +21,24 @@ const CSP = [
   "object-src 'none'",
 ].join('; ');
 
-// Paths the user picked via a native dialog during this session. Saves are only allowed to these.
+// Paths the user picked via a native dialog (this session or in the recent list). Saves are only allowed to these.
 const allowedPaths = new Set();
+
+// ---------- recent files (paths only; no contents, no passwords) ----------
+const recentFile = () => path.join(app.getPath('userData'), 'recent.json');
+let recent = { enabled: true, items: [] };
+function loadRecent() {
+  try { recent = { enabled: true, items: [], ...JSON.parse(fsSync.readFileSync(recentFile(), 'utf8')) }; } catch { /* first run */ }
+  recent.items = (recent.items || []).filter((p) => typeof p === 'string');
+}
+function storeRecent() {
+  try { fsSync.writeFileSync(recentFile(), JSON.stringify(recent), { mode: 0o600 }); } catch { /* ignore */ }
+}
+function pushRecent(file) {
+  if (!recent.enabled) return;
+  recent.items = [file, ...recent.items.filter((p) => p !== file)].slice(0, 8);
+  storeRecent();
+}
 let win = null;
 
 // Process-wide sandbox. (--no-sandbox is only used for automated tests in a root container.)
@@ -69,6 +86,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  loadRecent();
   Menu.setApplicationMenu(null);
   const ses = session.defaultSession;
   ses.webRequest.onHeadersReceived((details, cb) => {
@@ -133,6 +151,7 @@ ipcMain.handle('mx:open', async (event) => {
   const file = r.filePaths[0];
   const data = await fs.readFile(file);
   allowedPaths.add(file);
+  pushRecent(file);
   return { name: path.basename(file), path: file, handle: file, data: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) };
 });
 
@@ -146,16 +165,46 @@ ipcMain.handle('mx:save', async (event, file, data) => {
 ipcMain.handle('mx:saveAs', async (event, suggestedName, data, kind) => {
   if (!fromTrustedFrame(event)) throw new Error('blocked');
   const isKey = kind === 'key';
+  const isAny = kind === 'any'; // attachment export
   const safeName = String(suggestedName || (isKey ? 'mxpass.keyx' : 'vault.kdbx')).replace(/[\\/:*?"<>|]/g, '_');
   const r = await dialog.showSaveDialog(win, {
-    title: isKey ? 'Save key file' : 'Save KeePass database',
-    defaultPath: path.join(app.getPath('documents'), safeName),
-    filters: isKey ? [{ name: 'KeePass key file', extensions: ['keyx'] }] : [{ name: 'KeePass database', extensions: ['kdbx'] }],
+    title: isKey ? 'Save key file' : isAny ? 'Save attachment' : 'Save KeePass database',
+    defaultPath: path.join(app.getPath(isAny ? 'downloads' : 'documents'), safeName),
+    filters: isKey ? [{ name: 'KeePass key file', extensions: ['keyx'] }] : isAny ? [{ name: 'All files', extensions: ['*'] }] : [{ name: 'KeePass database', extensions: ['kdbx'] }],
   });
   if (r.canceled || !r.filePath) return null;
   await atomicWrite(r.filePath, toBuffer(data));
-  if (!isKey) allowedPaths.add(r.filePath);
+  if (!isKey && !isAny) { allowedPaths.add(r.filePath); pushRecent(r.filePath); }
   return r.filePath;
+});
+
+ipcMain.handle('mx:recentList', (event) => {
+  if (!fromTrustedFrame(event)) throw new Error('blocked');
+  return recent.enabled ? recent.items.filter((p) => fsSync.existsSync(p)).map((p) => ({ name: path.basename(p), path: p })) : [];
+});
+ipcMain.handle('mx:openRecent', async (event, file) => {
+  if (!fromTrustedFrame(event)) throw new Error('blocked');
+  if (typeof file !== 'string' || !recent.items.includes(file)) throw new Error('Not in the recent list.');
+  const data = await fs.readFile(file);
+  allowedPaths.add(file);
+  pushRecent(file);
+  return { name: path.basename(file), path: file, handle: file, data: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) };
+});
+ipcMain.handle('mx:recentRemove', (event, file) => {
+  if (!fromTrustedFrame(event)) throw new Error('blocked');
+  recent.items = recent.items.filter((p) => p !== file);
+  storeRecent();
+});
+ipcMain.handle('mx:recentClear', (event) => {
+  if (!fromTrustedFrame(event)) throw new Error('blocked');
+  recent.items = [];
+  storeRecent();
+});
+ipcMain.handle('mx:recentSetEnabled', (event, on) => {
+  if (!fromTrustedFrame(event)) throw new Error('blocked');
+  recent.enabled = !!on;
+  if (!on) recent.items = [];
+  storeRecent();
 });
 
 ipcMain.handle('mx:openExternal', async (event, url) => {

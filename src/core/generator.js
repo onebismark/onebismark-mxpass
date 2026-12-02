@@ -1,12 +1,22 @@
-// Cryptographically secure password generator (crypto.getRandomValues + rejection sampling).
+// Cryptographically secure password + passphrase generator
+// (crypto.getRandomValues with rejection sampling, so there's no modulo bias).
+// Character sets mirror KeePassDX's generator.
+import wordmap from 'diceware-wordlist-en-eff';
 
 export const SETS = {
-  lower: 'abcdefghijklmnopqrstuvwxyz',
-  upper: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
-  digits: '0123456789',
-  symbols: '!@#$%^&*()-_=+[]{};:,.<>/?~',
+  upper: { label: 'A–Z', chars: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' },
+  lower: { label: 'a–z', chars: 'abcdefghijklmnopqrstuvwxyz' },
+  digits: { label: '0–9', chars: '0123456789' },
+  minus: { label: 'Minus -', chars: '-' },
+  underline: { label: 'Underline _', chars: '_' },
+  space: { label: 'Space', chars: ' ' },
+  special: { label: 'Special !#$', chars: '!"#$%&\'*+,./:;=?@\\^`|~' },
+  brackets: { label: 'Brackets []{}', chars: '[]{}()<>' },
+  extended: { label: 'Extended ASCII', chars: Array.from({ length: 94 }, (_, i) => String.fromCharCode(0xa1 + i)).filter((c) => c !== '­').join('') },
 };
-const AMBIGUOUS = /[Il1O0o|`'"]/g;
+const AMBIGUOUS = 'Il1O0o|`\'"';
+
+export const WORDS = Object.values(wordmap);
 
 export function randomInt(max) {
   if (max <= 0 || max > 0x100000000) throw new Error('bad range');
@@ -18,32 +28,60 @@ export function randomInt(max) {
   }
 }
 
-export function generatePassword(opts = {}) {
-  const o = { length: 20, lower: true, upper: true, digits: true, symbols: true, excludeAmbiguous: true, ...opts };
+export const DEFAULT_PW_OPTS = {
+  length: 20, upper: true, lower: true, digits: true, minus: false, underline: false, space: false,
+  special: true, brackets: false, extended: false, excludeAmbiguous: true, custom: '', exclude: '', atLeastOne: true,
+};
+
+function groupsFor(o) {
+  const strip = (s) => [...s].filter((c) => !(o.excludeAmbiguous && AMBIGUOUS.includes(c)) && !(o.exclude || '').includes(c)).join('');
   const groups = [];
-  for (const k of ['lower', 'upper', 'digits', 'symbols']) {
-    if (!o[k]) continue;
-    let chars = SETS[k];
-    if (o.excludeAmbiguous) chars = chars.replace(AMBIGUOUS, '');
-    groups.push(chars);
-  }
+  for (const k of Object.keys(SETS)) if (o[k]) { const g = strip(SETS[k].chars); if (g) groups.push(g); }
+  if (o.custom) { const g = strip([...new Set(o.custom)].join('')); if (g) groups.push(g); }
+  return groups;
+}
+
+export function generatePassword(opts = {}) {
+  const o = { ...DEFAULT_PW_OPTS, ...opts };
+  const groups = groupsFor(o);
   if (!groups.length) throw new Error('Pick at least one character type.');
-  const length = Math.max(4, Math.min(128, o.length | 0));
-  const all = groups.join('');
-  const out = groups.map((g) => g[randomInt(g.length)]); // at least one of each chosen type
+  const length = Math.max(4, Math.min(256, o.length | 0));
+  const all = [...new Set(groups.join(''))].join('');
+  const out = o.atLeastOne ? groups.slice(0, length).map((g) => g[randomInt(g.length)]) : [];
   while (out.length < length) out.push(all[randomInt(all.length)]);
   for (let i = out.length - 1; i > 0; i--) {
     const j = randomInt(i + 1);
     [out[i], out[j]] = [out[j], out[i]];
   }
-  return out.slice(0, length).join('');
+  return out.join('');
 }
 
 export function poolEntropyBits(opts) {
-  let n = 0;
-  for (const k of ['lower', 'upper', 'digits', 'symbols']) {
-    if (!opts[k]) continue;
-    n += opts.excludeAmbiguous ? SETS[k].replace(AMBIGUOUS, '').length : SETS[k].length;
+  const o = { ...DEFAULT_PW_OPTS, ...opts };
+  const n = new Set(groupsFor(o).join('')).size;
+  return n ? Math.round(o.length * Math.log2(n)) : 0;
+}
+
+export const DEFAULT_PHRASE_OPTS = { words: 6, separator: '-', case: 'lower', addNumber: false };
+
+export function generatePassphrase(opts = {}) {
+  const o = { ...DEFAULT_PHRASE_OPTS, ...opts };
+  const n = Math.max(3, Math.min(20, o.words | 0));
+  const words = [];
+  for (let i = 0; i < n; i++) {
+    let w = WORDS[randomInt(WORDS.length)];
+    if (o.case === 'upper') w = w.toUpperCase();
+    else if (o.case === 'title') w = w[0].toUpperCase() + w.slice(1);
+    words.push(w);
   }
-  return n ? Math.round(opts.length * Math.log2(n)) : 0;
+  if (o.addNumber) {
+    const i = randomInt(words.length);
+    words[i] += String(randomInt(10));
+  }
+  return words.join(o.separator ?? '-');
+}
+
+export function passphraseEntropyBits(opts = {}) {
+  const o = { ...DEFAULT_PHRASE_OPTS, ...opts };
+  return Math.round(o.words * Math.log2(WORDS.length) + (o.addNumber ? Math.log2(10 * o.words) : 0));
 }

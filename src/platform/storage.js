@@ -84,12 +84,13 @@ export async function saveToHandle(handle, name, data) {
 /** Ask where to save. Returns handle or null if cancelled. Download backend returns a marker. */
 export async function saveAs(suggestedName, data, kind = 'kdbx') {
   const isKey = kind === 'key';
-  if (native) return native.saveAs(suggestedName, data, isKey ? 'key' : 'kdbx');
+  const isAny = kind === 'any';
+  if (native) return native.saveAs(suggestedName, data, kind);
   if (hasFsa) {
     try {
       const handle = await window.showSaveFilePicker({
         suggestedName,
-        types: isKey ? [{ description: 'KeePass key file', accept: { 'application/xml': ['.keyx'] } }] : KDBX_TYPES,
+        ...(isAny ? {} : { types: isKey ? [{ description: 'KeePass key file', accept: { 'application/xml': ['.keyx'] } }] : KDBX_TYPES }),
       });
       const w = await handle.createWritable();
       await w.write(data);
@@ -101,6 +102,7 @@ export async function saveAs(suggestedName, data, kind = 'kdbx') {
     }
   }
   download(suggestedName, data, isKey ? 'application/xml' : 'application/octet-stream');
+  void isAny;
   return { download: true, name: suggestedName };
 }
 

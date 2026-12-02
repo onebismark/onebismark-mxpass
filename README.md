@@ -16,15 +16,45 @@ All three run the same code.
 
 ## Features
 
-- Create, open and save KeePass KDBX 4 databases
-- Master password, **key file**, or both (generate a new `.keyx` or use any existing file)
-- Groups, entries, custom fields (plain or hidden), tags, notes, entry history, recycle bin
-- **TOTP 2FA codes**: paste a Base32 secret or `otpauth://` link. Compatible with KeePassXC's `otp` field and KeePass 2.x `TimeOtp-*` fields
-- **Password generator** using `crypto.getRandomValues` with rejection sampling (no modulo bias)
-- **Password health**: weak, reused, empty and old passwords, all checked on your device
-- Auto-lock on inactivity, optional lock when the window is minimized, clipboard auto-clear
-- Auto-save back to the same file (desktop app, Chrome/Edge)
-- Search, keyboard shortcuts (Ctrl+N / Ctrl+S / Ctrl+L / Ctrl+F), dark and light themes, mobile layout
+MXPass covers the KeePassDX feature set on desktop and web:
+
+**Databases**
+- Create, open and save KeePass **KDBX 4** (opens KDBX 3.1 too). Opens **KeePass 1.x `.kdb`** files and converts them to KDBX 4
+- Master password, **key file**, or both. Generate a new `.keyx` file or use any existing file
+- **Database settings:** name, description, default username, colour, recycle bin on/off, templates group, history limits, **cipher** (ChaCha20 / AES-256), **KDF** (Argon2id / Argon2d / AES-KDF) with memory, iterations and parallelism, and compression
+- **Merge** another copy of the same database (newest version of each entry wins), or import a different database as a group
+- **Read-only** mode, Save as / save a copy, change master key
+- **Recent databases** list (stores file locations only, and can be turned off)
+
+**Entries and groups**
+- Groups with icons and notes; move by **drag and drop** or the group picker
+- Entries with username, password, URL, notes, **custom fields** (plain or hidden), **tags**, **attachments**, **expiry dates**, **icon and title colours**
+- **69 standard KeePass icons** plus **custom icons** (PNG/JPEG/GIF/WebP/ICO)
+- **Templates:** card, bank account, Wi-Fi, email, ID card, passport, secure note, crypto wallet, software licence, server/SSH, membership, plus your own via "Save as template"
+- **Entry history:** view, copy old passwords, restore or delete versions
+- **Duplicate**, recycle bin with restore, empty bin
+- **Passkeys** saved by KeePassXC/KeePassDX are recognised and kept intact
+
+**2FA / one-time passwords**
+- **TOTP**, **HOTP** (counter, with "next code"), and **Steam Guard**
+- Import by **scanning a QR screenshot**, pasting an image or `otpauth://` link, or typing the secret; **show a QR code** to move a token to your phone
+- Reads the KeePassXC/KeePassDX `otp` field, KeePass 2.x `TimeOtp-*`/`HmacOtp-*` fields, and KeeOtp fields
+
+**Finding things**
+- Search with options: which fields to search, case-sensitive, **regex**, current group only, include recycle bin
+- **Sort** by title, username, URL, created, modified or expiry, ascending or descending
+- Filters: all entries, 2FA, passkeys, attachments, expired/expiring, and **tags**
+
+**Generator and security**
+- **Password generator** with KeePassDX's character sets (upper, lower, digits, minus, underline, space, special, brackets, extended ASCII), custom include/exclude, look-alike filter
+- **Passphrase generator** (EFF long wordlist, separator, case, optional digit)
+- **Password health:** weak, reused, empty and old passwords, checked on your device
+- Auto-lock on inactivity, lock when minimized, clipboard auto-clear, hide passwords by default
+
+**Look**
+- **Off-white and dark themes** with a one-click toggle (or match the system), responsive layout
+
+**Not included, because they're Android-only in KeePassDX:** form autofill / Magikeyboard (Android input services) and fingerprint unlock. Hardware-key (YubiKey challenge-response) unlock and Twofish-encrypted databases aren't supported yet.
 
 ## Security design
 
@@ -45,7 +75,7 @@ All three run the same code.
 ```bash
 npm install
 npm run dev          # web app at http://localhost:5173
-npm test             # vault, key file, TOTP (RFC 6238 vectors), generator, health tests
+npm test             # vault, key files, TOTP/HOTP (RFC vectors), Steam, .kdb import, merge, settings…
 npm run build        # production web build → dist/
 npm run electron:dev # run the desktop app locally
 npm run dist:win     # Windows installer + portable exe + zip → release/ (run on Windows)
