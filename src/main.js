@@ -1,9 +1,9 @@
+/* global __MX_SITE__ */
 import './style.css';
-import 'mxpass:site-css';
 import { h, clear, icon, logo } from './ui/dom.js';
 import {
   S, actions, toast, modal, closeModal, closeAllModals, confirmBox, passwordInput, strengthMeter, footer, put,
-  clearClipboard, applyTheme, themeToggle, escapeTop, topModal, toggleTheme, SITE,
+  clearClipboard, applyTheme, themeToggle, escapeTop, topModal,
 } from './ui/common.js';
 import { renderVault, stopTimers } from './ui/vault.js';
 import { createDatabase, openDatabase, saveDatabase, makeCredentials, generateKeyFile, KDF_PRESETS } from './core/vault.js';
@@ -15,32 +15,6 @@ import * as recent from './platform/recent.js';
 
 const app = document.getElementById('app');
 applyTheme();
-
-// On lordbismark.me the site's own scripts don't run on this page (strict CSP), so MXPass
-// does their small jobs here: the nav theme toggle, the mobile menu and the page-view count.
-if (SITE) {
-  document.querySelectorAll('[data-theme-toggle]').forEach((b) => b.addEventListener('click', toggleTheme));
-  const nav = document.querySelector('.site-nav');
-  const menuBtn = document.querySelector('[data-menu-toggle]');
-  if (nav && menuBtn) {
-    menuBtn.addEventListener('click', () => {
-      const open = nav.dataset.open !== 'true';
-      nav.dataset.open = String(open);
-      menuBtn.setAttribute('aria-expanded', String(open));
-    });
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && nav.dataset.open === 'true') { nav.dataset.open = 'false'; menuBtn.setAttribute('aria-expanded', 'false'); }
-    });
-  }
-  // Privacy-friendly page view (path + referring site only; no cookies), same as the rest of the site.
-  try {
-    const ref = document.referrer ? new URL(document.referrer).hostname : '';
-    const body = JSON.stringify({ path: location.pathname, ref: ref === location.hostname ? '' : ref });
-    if (!(navigator.sendBeacon && navigator.sendBeacon('/api/hit', new Blob([body], { type: 'application/json' })))) {
-      fetch('/api/hit', { method: 'POST', body, keepalive: true, headers: { 'Content-Type': 'application/json' } }).catch(() => {});
-    }
-  } catch { /* ignore */ }
-}
 
 // ---------- welcome ----------
 async function renderWelcome() {

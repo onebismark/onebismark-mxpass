@@ -1,7 +1,7 @@
 import { h, clear, icon, logo } from './dom.js';
 import {
   S, actions, toast, copy, confirmBox, passwordInput, strengthMeter, put, fmtDate, hostOf, itemIcon,
-  storeSettings, themeToggle, download, humanSize, closeAllModals, overlayRoot,
+  storeSettings, themeToggle, download, humanSize, closeAllModals,
 } from './common.js';
 import {
   getField, setField, isProtected, customFieldNames, recycleBin, isInRecycleBin, entryPasskey,
@@ -643,7 +643,7 @@ function placeMenu(menu, btn) {
   const r = btn.getBoundingClientRect();
   menu.style.top = `${r.bottom + 6}px`;
   menu.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
-  overlayRoot().appendChild(menu);
+  document.body.appendChild(menu);
   setTimeout(() => document.addEventListener('click', () => menu.remove(), { once: true }));
 }
 
