@@ -1,8 +1,12 @@
-// File access adapter. Three backends, picked at runtime:
+// File access adapter. Handles can be: a browser file handle, a desktop path (string),
+// { device: id, name } for vaults kept in this device's browser storage, or a download marker.
+// Three backends, picked at runtime:
 //  1. Electron desktop: window.mxpassNative (minimal IPC bridge, atomic writes on disk)
 //  2. File System Access API (Chrome/Edge/WebView2/Tauri): save back to the same file
 //  3. Fallback (Firefox/Safari): open with <input>, save by downloading
 // Database bytes are always encrypted here; plaintext never reaches disk.
+
+import * as device from './devicestore.js';
 
 const native = typeof window !== 'undefined' ? window.mxpassNative : undefined;
 const hasFsa = typeof window !== 'undefined' && 'showOpenFilePicker' in window;
@@ -19,7 +23,7 @@ function pickWithInput(accept) {
     input.addEventListener('change', async () => {
       const f = input.files?.[0];
       if (!f) return resolve(null);
-      resolve({ name: f.name, data: await f.arrayBuffer(), handle: null });
+      resolve({ name: f.name, data: await f.arrayBuffer(), handle: null, mtime: f.lastModified });
     });
     input.addEventListener('cancel', () => resolve(null));
     input.click();
@@ -42,19 +46,24 @@ function isAbort(e) {
 }
 
 /** Open a .kdbx. Returns { name, data: ArrayBuffer, handle } or null if cancelled. */
-export async function openDatabaseFile() {
+export async function openDatabaseFile(accept = '.kdbx,.kdb') {
   if (native) return native.openDatabase();
   if (hasFsa) {
     try {
       const [handle] = await window.showOpenFilePicker({ types: KDBX_TYPES, excludeAcceptAllOption: false, multiple: false });
       const f = await handle.getFile();
-      return { name: f.name, data: await f.arrayBuffer(), handle };
+      return { name: f.name, data: await f.arrayBuffer(), handle, mtime: f.lastModified };
     } catch (e) {
       if (isAbort(e)) return null;
       throw e;
     }
   }
-  return pickWithInput('.kdbx');
+  return pickWithInput(accept);
+}
+
+/** Pick any file (import sources, attachments, icons). */
+export async function openAnyFile(accept = '') {
+  return pickWithInput(accept);
 }
 
 /** Read a key file (any file type is valid as a KeePass key file). */
@@ -64,6 +73,10 @@ export async function openKeyFile() {
 
 /** Save to an existing handle. Returns the (possibly new) handle. */
 export async function saveToHandle(handle, name, data) {
+  if (isDevice(handle)) {
+    await device.putFile({ id: handle.device, name: handle.name || name, data, origin: handle.device.startsWith('cache:') ? 'cache' : 'device' });
+    return handle;
+  }
   if (native && handle) {
     await native.saveDatabase(handle, data);
     return handle;
@@ -82,9 +95,14 @@ export async function saveToHandle(handle, name, data) {
 }
 
 /** Ask where to save. Returns handle or null if cancelled. Download backend returns a marker. */
-export async function saveAs(suggestedName, data, kind = 'kdbx') {
+export async function saveAs(suggestedName, data, kind = 'kdbx', { target } = {}) {
   const isKey = kind === 'key';
   const isAny = kind === 'any';
+  if (kind === 'kdbx' && (target === 'device' || (!target && backend === 'download' && device.supported))) {
+    const handle = { device: device.newDeviceId(), name: suggestedName };
+    await device.putFile({ id: handle.device, name: suggestedName, data, origin: 'device' });
+    return handle;
+  }
   if (native) return native.saveAs(suggestedName, data, kind);
   if (hasFsa) {
     try {
@@ -106,8 +124,42 @@ export async function saveAs(suggestedName, data, kind = 'kdbx') {
   return { download: true, name: suggestedName };
 }
 
+export function isDevice(handle) {
+  return !!(handle && typeof handle === 'object' && handle.device);
+}
+
+/** Last-modified time of the stored file (to detect changes made elsewhere), or null if unknown. */
+export async function currentMtime(handle) {
+  try {
+    if (isDevice(handle)) return (await device.getFile(handle.device))?.modified ?? null;
+    if (native && typeof handle === 'string') return await native.stat(handle);
+    if (handle?.getFile) return (await handle.getFile()).lastModified;
+  } catch { /* unavailable */ }
+  return null;
+}
+
+/** Read the stored bytes again (used to merge changes made elsewhere). */
+export async function readHandle(handle) {
+  if (isDevice(handle)) return (await device.getFile(handle.device))?.data ?? null;
+  if (native && typeof handle === 'string') return native.read(handle);
+  if (handle?.getFile) return (await handle.getFile()).arrayBuffer();
+  return null;
+}
+
+/** A stable key for a file location (offline copies, remembered key files, other-tab detection). */
+export function handleKey(handle, name) {
+  if (isDevice(handle)) return handle.device.replace(/^cache:/, '');
+  if (typeof handle === 'string') return `path:${handle}`;
+  return `name:${name || handle?.name || ''}`;
+}
+
+export function downloadFile(name, data, mime = 'application/octet-stream') {
+  download(name, data, mime);
+}
+
 export function handleName(handle, fallback) {
   if (!handle) return fallback;
+  if (isDevice(handle)) return handle.name || fallback;
   if (typeof handle === 'string') return handle.split(/[\\/]/).pop();
   return handle.name || fallback;
 }

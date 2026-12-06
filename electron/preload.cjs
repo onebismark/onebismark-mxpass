@@ -6,6 +6,8 @@ contextBridge.exposeInMainWorld('mxpassNative', {
   saveDatabase: (path, data) => ipcRenderer.invoke('mx:save', String(path), data),
   saveAs: (name, data, kind) => ipcRenderer.invoke('mx:saveAs', String(name), data, ['key', 'any'].includes(kind) ? kind : 'kdbx'),
   openExternal: (url) => ipcRenderer.invoke('mx:openExternal', String(url)),
+  stat: (path) => ipcRenderer.invoke('mx:stat', String(path)),
+  read: (path) => ipcRenderer.invoke('mx:read', String(path)),
   recentList: () => ipcRenderer.invoke('mx:recentList'),
   openRecent: (path) => ipcRenderer.invoke('mx:openRecent', String(path)),
   recentRemove: (path) => ipcRenderer.invoke('mx:recentRemove', String(path)),

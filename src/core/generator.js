@@ -1,7 +1,6 @@
 // Cryptographically secure password + passphrase generator
 // (crypto.getRandomValues with rejection sampling, so there's no modulo bias).
 // Character sets mirror KeePassDX's generator.
-import wordmap from 'diceware-wordlist-en-eff';
 
 export const SETS = {
   upper: { label: 'A–Z', chars: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' },
@@ -16,7 +15,15 @@ export const SETS = {
 };
 const AMBIGUOUS = 'Il1O0o|`\'"';
 
-export const WORDS = Object.values(wordmap);
+// EFF long wordlist (7,776 words): loaded on first use so it isn't part of the startup bundle.
+export let WORDS = [];
+export async function ensureWords() {
+  if (!WORDS.length) {
+    const m = await import('diceware-wordlist-en-eff');
+    WORDS = Object.values(m.default || m);
+  }
+  return WORDS;
+}
 
 export function randomInt(max) {
   if (max <= 0 || max > 0x100000000) throw new Error('bad range');
@@ -65,6 +72,7 @@ export function poolEntropyBits(opts) {
 export const DEFAULT_PHRASE_OPTS = { words: 6, separator: '-', case: 'lower', addNumber: false };
 
 export function generatePassphrase(opts = {}) {
+  if (!WORDS.length) throw new Error('Word list not loaded yet (call ensureWords first).');
   const o = { ...DEFAULT_PHRASE_OPTS, ...opts };
   const n = Math.max(3, Math.min(20, o.words | 0));
   const words = [];
@@ -83,5 +91,45 @@ export function generatePassphrase(opts = {}) {
 
 export function passphraseEntropyBits(opts = {}) {
   const o = { ...DEFAULT_PHRASE_OPTS, ...opts };
-  return Math.round(o.words * Math.log2(WORDS.length) + (o.addNumber ? Math.log2(10 * o.words) : 0));
+  return Math.round(o.words * Math.log2(WORDS.length || 7776) + (o.addNumber ? Math.log2(10 * o.words) : 0));
 }
+
+// ---------- KeeWeb-style presets ----------
+const CONS = 'bcdfghjklmnprstvwxz', VOW = 'aeiouy';
+/** Easy-to-say password: alternating consonants and vowels, a few capitals and digits mixed in. */
+export function generatePronounceable(length = 16) {
+  const out = [];
+  for (let i = 0; out.length < length; i++) {
+    let c = i % 2 === 0 ? CONS[randomInt(CONS.length)] : VOW[randomInt(VOW.length)];
+    if (randomInt(5) === 0) c = c.toUpperCase();
+    out.push(c);
+  }
+  out[randomInt(out.length)] = String(randomInt(10));
+  return out.join('');
+}
+export function generateHex(chars = 32) {
+  return Array.from({ length: chars }, () => '0123456789abcdef'[randomInt(16)]).join('');
+}
+export function generateMac() {
+  return Array.from({ length: 6 }, (_, i) => {
+    let b = randomInt(256);
+    if (i === 0) b = (b & 0xfc) | 0x02; // locally administered, unicast
+    return b.toString(16).padStart(2, '0');
+  }).join(':');
+}
+export function generatePin(length = 6) {
+  return Array.from({ length }, () => String(randomInt(10))).join('');
+}
+
+export const BUILTIN_PRESETS = [
+  { id: 'default', name: 'Default', kind: 'password', o: { length: 20 } },
+  { id: 'pronounceable', name: 'Pronounceable', kind: 'pronounceable', length: 16 },
+  { id: 'medium', name: 'Medium', kind: 'password', o: { length: 16, special: false } },
+  { id: 'long', name: 'Long', kind: 'password', o: { length: 32 } },
+  { id: 'pin4', name: 'PIN 4', kind: 'pin', length: 4 },
+  { id: 'pin6', name: 'PIN 6', kind: 'pin', length: 6 },
+  { id: 'mac', name: 'MAC address', kind: 'mac' },
+  { id: 'hash128', name: 'Hash 128', kind: 'hex', length: 32 },
+  { id: 'hash256', name: 'Hash 256', kind: 'hex', length: 64 },
+  { id: 'passphrase', name: 'Passphrase', kind: 'passphrase', p: { words: 6 } },
+];

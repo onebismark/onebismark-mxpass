@@ -5,7 +5,7 @@ import {
   getField, setField, changeMasterKey, recycleBin, isInRecycleBin, kdbxweb,
 } from '../src/core/vault.js';
 import { otpCode, parseOtp, entryOtp, toOtpUri, nextHotp } from '../src/core/otp.js';
-import { generatePassphrase, passphraseEntropyBits } from '../src/core/generator.js';
+import { generatePassphrase, passphraseEntropyBits, ensureWords } from '../src/core/generator.js';
 import { readKdb, convertKdb, isKdb } from '../src/core/kdb.js';
 import { duplicateEntry, addAttachment, binaryBytes, getSecurity, setSecurity, mergeDatabases, isExpired } from '../src/core/vault.js';
 import { allTemplates, ensureTemplatesGroup } from '../src/core/templates.js';
@@ -123,6 +123,7 @@ await t('Steam Guard codes', async () => {
 });
 
 await t('passphrase generator', async () => {
+  await ensureWords();
   const p = generatePassphrase({ words: 6, separator: '-', case: 'title' });
   assert.equal(p.split('-').length, 6);
   assert.match(p, /^[A-Z]/);
@@ -210,6 +211,40 @@ await t('KeePass 1.x (.kdb) import', async () => {
   assert.equal(getField(e, 'Title'), 'Legacy site');
   assert.equal(e.parentGroup.name, 'Sub');
   assert.equal(e.parentGroup.parentGroup.name, 'Internet');
+});
+
+
+await t('CSV parsing + import mapping (Chrome, Bitwarden, KeePassXC)', async () => {
+  const io = await import('../src/core/io.js');
+  const rows = io.parseCsv('a,"b ""q"", c","multi\nline"\r\n1,2,3\n');
+  assert.deepEqual(rows[0], ['a', 'b "q", c', 'multi\nline']);
+  const db = createDatabase('I', makeCredentials('x'), 'standard', { defaultGroups: false });
+  const chrome = 'name,url,username,password,note\nExample,https://example.com,me,pw1,hello\n';
+  assert.equal(await io.importInto(db, 'Chrome Passwords.csv', new TextEncoder().encode(chrome)), 1);
+  const e = [...db.getDefaultGroup().allEntries()].find((x) => getField(x, 'Title') === 'Example');
+  assert.equal(getField(e, 'Password'), 'pw1');
+  assert.equal(getField(e, 'Notes'), 'hello');
+  const kpx = '"Group","Title","Username","Password","URL","Notes","TOTP","Icon","Last Modified","Created"\n"Root/Mail","Gmail","a@b","p2","https://mail.google.com","","otpauth://totp/x?secret=JBSWY3DPEHPK3PXP","0","",""\n';
+  await io.importInto(db, 'kpxc.csv', new TextEncoder().encode(kpx));
+  const g = [...db.getDefaultGroup().allEntries()].find((x) => getField(x, 'Title') === 'Gmail');
+  assert.equal(g.parentGroup.name, 'Mail');
+  assert.ok(entryOtp(g));
+  assert.throws(() => io.previewImport('x.csv', new TextEncoder().encode('foo,bar\n1,2\n')));
+});
+
+await t('KeePass XML export → import keeps groups, fields and attachments', async () => {
+  const io = await import('../src/core/io.js');
+  const src = await io.demoDatabase();
+  const xml = await io.exportXml(src);
+  assert.match(xml, /<KeePassFile>/);
+  const dst = createDatabase('D', makeCredentials('x'), 'standard', { defaultGroups: false });
+  const n = await io.importInto(dst, 'demo.xml', new TextEncoder().encode(xml));
+  assert.equal(n, 6);
+  const rec = [...dst.getDefaultGroup().allEntries()].find((x) => getField(x, 'Title') === 'Recovery codes');
+  assert.equal(new TextDecoder().decode(binaryBytes(rec.binaries.get('recovery-codes.txt'))), '1111-2222\n3333-4444\n5555-6666\n');
+  const csv = io.exportCsv(dst);
+  assert.match(csv, /"GitHub","demo@example.com"/);
+  assert.match(io.exportHtml(dst, 'Demo'), /<table>/);
 });
 
 console.log(`\n${pass} tests passed`);

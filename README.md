@@ -16,7 +16,19 @@ All three run the same code.
 
 ## Features
 
-MXPass covers the KeePassDX feature set on desktop and web:
+MXPass covers the KeePassDX feature set and KeeWeb's way of working with files, on desktop and web:
+
+**Files, KeeWeb-style (new in 1.2)**
+- **Several vaults open at once.** Each has its own colour dot, group tree, Save/Unlock buttons and menu. Search and filters cover all open vaults, and entries can be dragged or moved between vaults
+- **Open** `.kdbx`, KeePass 1.x `.kdb`, **KeePass XML** and **CSV** exports (Chrome, Edge, Firefox, Bitwarden, LastPass, 1Password, KeePassXC). Drag files onto the window, or open them from the OS once MXPass is installed as an app (`.kdbx` file handling)
+- **"Your vaults"** start page: recent files, vaults stored on this device and offline copies in one list
+- **Store vaults on this device** (browser storage/IndexedDB, nothing uploaded). Choose "Save to: this device" when creating, or keep using real files
+- **Offline copy** of every opened file, so it reopens with no internet or when the original isn't reachable
+- **Local backups:** an encrypted copy every 10 minutes while you save, keeping the last N (Database settings → Backups: restore or download)
+- **Safe saves:** if the file changed elsewhere since you opened it (another device, sync folder or tab), you choose **Merge**, Overwrite or Cancel. Other MXPass tabs with the same vault are warned
+- **Remember key files** on this device (opt-in)
+- **Export** to KeePass XML, CSV or a printable HTML page; **demo vault** to try things out
+- **Auto-lock picker** on the unlock and create screens: 5 to 60 minutes in 5-minute steps
 
 **Databases**
 - Create, open and save KeePass **KDBX 4** (opens KDBX 3.1 too). Opens **KeePass 1.x `.kdb`** files and converts them to KDBX 4
@@ -43,24 +55,32 @@ MXPass covers the KeePassDX feature set on desktop and web:
 **Finding things**
 - Search with options: which fields to search, case-sensitive, **regex**, current group only, include recycle bin
 - **Sort** by title, username, URL, created, modified or expiry, ascending or descending
-- Filters: all entries, 2FA, passkeys, attachments, expired/expiring, and **tags**
+- Filters: all entries, 2FA, passkeys, attachments, expired/expiring, **colours** and **tags** (rename/remove a tag everywhere)
+- **List or table view**, optionally including entries from subgroups
+- Field references (`{REF:U@I:…}`) resolved, **Markdown notes**, attachment **previews** (images, text, PDF)
+- **Keyboard shortcuts:** Ctrl+C/B/U copy password/username/URL, ↑/↓ and Enter, Ctrl+D duplicate, Delete, Ctrl+G generator, `?` for the full list
 
 **Generator and security**
+- **Generator presets** (Pronounceable, PIN, MAC address, hex hashes, passphrase…) plus your own saved presets
 - **Password generator** with KeePassDX's character sets (upper, lower, digits, minus, underline, space, special, brackets, extended ASCII), custom include/exclude, look-alike filter
 - **Passphrase generator** (EFF long wordlist, separator, case, optional digit)
 - **Password health:** weak, reused, empty and old passwords, checked on your device
-- Auto-lock on inactivity, lock when minimized, clipboard auto-clear, hide passwords by default
+- Auto-lock on inactivity (5–60 min), lock when minimized, clipboard auto-clear, hide passwords by default
 - **Stay unlocked across refreshes** (on by default, until auto-lock): reloading the page reopens your vault without the password, in that browser tab only. The open vault, one-way key hashes and its security settings are sealed with a non-extractable AES-256-GCM key on the device. The master password is never stored, nothing leaves the device, and Lock, Close, auto-lock or closing the tab end it
 
-**Look**
-- **Off-white and dark themes** with a one-click toggle (or match the system), responsive layout
+**Look and speed**
+- Design matches [lordbismark.me](https://lordbismark.me): Syne, Instrument Serif and JetBrains Mono (bundled, no font CDN), gold/cyan accents
+- **Off-white and dark themes** with a one-click toggle (or match the system), three text sizes, responsive layout
+- ~98 KB gzipped startup; importers, KeePass 1.x, QR and word-list code load only when used and are cached for offline use
+- **App shortcuts** (New vault, Open, Generator) when installed as a PWA
 
 **Not included, because they're Android-only in KeePassDX:** form autofill / Magikeyboard (Android input services) and fingerprint unlock. Hardware-key (YubiKey challenge-response) unlock and Twofish-encrypted databases aren't supported yet.
 
 ## Security design
 
 - **Crypto:** Argon2id key derivation (64 MiB / 4 passes by default, 256 MiB "Strong" preset), ChaCha20 encryption, HMAC-SHA256 block integrity. All of it comes from the KDBX 4 spec via [kdbxweb](https://github.com/keeweb/kdbxweb) and [hash-wasm](https://github.com/Daninet/hash-wasm). MXPass contains no home-made crypto.
-- **Works offline (PWA):** after the first visit, an offline-first service worker serves the whole app from your device, so it opens with no internet. It can be installed as an app, and "Keep offline copy permanently" (Settings) asks the browser never to evict it. The worker only caches MXPass's own files. Vault files are never cached, copied or uploaded.
+- **Your files stay on your devices.** MXPass has no cloud storage on purpose: vaults live in files you pick or in this browser's own storage, and offline copies/backups are the encrypted vault file itself.
+- **Works offline (PWA):** after the first visit, an offline-first service worker serves the whole app from your device, so it opens with no internet. It can be installed as an app, and "Keep offline copy permanently" (Settings) asks the browser never to evict it. The worker only caches MXPass's own files. Vault files are never put in the service-worker cache or uploaded.
 - **No network:** the app never contacts a server. A strict Content-Security-Policy (`connect-src 'none'`) blocks the page from making any network request at all. The Electron build also cancels every non-`file://` request in the main process.
 - **No telemetry**, accounts, analytics, crash reporting or update pings.
 - **In-memory protection:** passwords and hidden fields stay XOR-protected (`ProtectedValue`) until displayed or copied.
