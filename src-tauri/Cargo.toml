@@ -1,6 +1,6 @@
 [package]
 name = "mxpass"
-version = "1.5.0"
+version = "1.6.0"
 description = "MXPass: private, offline KeePass-compatible password manager"
 authors = ["Markmix Digital"]
 license = "MIT"

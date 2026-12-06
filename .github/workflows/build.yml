@@ -27,6 +27,31 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: MXPass-web, path: 'MXPass-web-*.zip' }
 
+  # End-to-end tests in a real Chrome: cloud (fake Dropbox/WebDAV), fingerprint unlock (virtual
+  # authenticator), breach check (fake API), offline mode, phones and 10 screen sizes, imports,
+  # emergency kit, older feature suites, and the Electron app. Screenshots are uploaded as an artifact.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - name: KeePassXC (cross-checks that its CLI reads MXPass files)
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends keepassxc
+      - run: npm ci
+      - run: npm run build
+      - name: End-to-end tests
+        run: xvfb-run -a npm run test:e2e
+        env:
+          MX_E2E_ELECTRON: '1'
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-results
+          path: test-results/
+          retention-days: 14
+
   electron-windows:
     needs: test-web
     runs-on: windows-latest
@@ -67,7 +92,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [electron-windows, tauri-windows]
+    needs: [electron-windows, tauri-windows, e2e]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

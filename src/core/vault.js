@@ -267,3 +267,16 @@ export function mergeDatabases(db, other, label = 'Imported') {
   copyGroup(other.getDefaultGroup(), target);
   return { mode: 'import', count, group: target };
 }
+
+/** Master key parts (password hash, key file hash) of an open vault, for device-bound unlock methods. */
+export function credentialParts(db) {
+  const c = db.credentials;
+  return { pw: c.passwordHash ? c.passwordHash.getBinary() : null, kf: c.keyFileHash ? c.keyFileHash.getBinary() : null, chalResp: !!c._challengeResponse };
+}
+/** Credentials rebuilt from those parts (no password needed). */
+export function credentialsFromParts({ pw, kf }) {
+  const c = new kdbxweb.Credentials(null, null);
+  if (pw) c.passwordHash = ProtectedValue.fromBinary(pw);
+  if (kf) c.keyFileHash = ProtectedValue.fromBinary(kf);
+  return c;
+}

@@ -9,7 +9,7 @@ import {
 } from '../core/vault.js';
 import { SETS, DEFAULT_PW_OPTS, DEFAULT_PHRASE_OPTS, generatePassword, generatePassphrase, poolEntropyBits, passphraseEntropyBits, ensureWords, BUILTIN_PRESETS, generatePronounceable, generateHex, generateMac, generatePin } from '../core/generator.js';
 import * as device from '../platform/devicestore.js';
-import { AUTOLOCK_CHOICES, clampAutoLock, applyFontSize, humanSize, unlockedFiles, download as downloadBlob } from './common.js';
+import { AUTOLOCK_CHOICES, clampAutoLock, applyFontSize, humanSize, unlockedFiles, download as downloadBlob, previewWithPassword } from './common.js';
 import { auditVault } from '../core/health.js';
 import { parseOtp, toOtpUri, randomSecret } from '../core/otp.js';
 import { STANDARD_ICONS, GLYPHS } from '../core/icons.js';
@@ -139,7 +139,43 @@ export function healthModal() {
     section('Reused', r.reused.map((x) => item(x.entry, `used ${x.count}×`)), 'If one site is breached, the others are exposed too.'),
     section('Empty', r.empty.map((e) => item(e, 'no password')), 'Entries without a password.'),
     section('Old', r.old.map((e) => item(e, `last changed ${fmtDate(e.times.lastModTime)}`)), 'Not changed in over a year.'),
+    breachSection(item),
     !r.weak.length && !r.reused.length && !r.empty.length ? h('p', { class: 'ok-text' }, 'No weak or reused passwords found.') : null), { wide: true });
+}
+
+/** Password health → optional check against known data breaches (Have I Been Pwned, k-anonymity). */
+function breachSection(item) {
+  const box = h('div', { class: 'health-sec' }, h('h3', null, 'Data breaches'));
+  const on = !!S.settings.breachCheck && !window.mxpassNative && !window.__TAURI__;
+  if (!on) {
+    put(box, h('p', { class: 'muted small' }, window.mxpassNative || window.__TAURI__
+      ? 'The breach check is available in the web version of MXPass.'
+      : 'Optional: check whether any of your passwords appeared in a known data breach. Turn it on in Settings → Online features. Your passwords never leave this device.'),
+    window.mxpassNative || window.__TAURI__ ? null : h('button', { class: 'btn small', onclick: () => { closeModal(); settingsModal(); } }, 'Open Settings'));
+    return box;
+  }
+  const out = h('div', { class: 'stack' });
+  const btn = h('button', { class: 'btn small', onclick: async () => {
+    btn.disabled = true;
+    clear(out);
+    const progress = h('p', { class: 'muted small' }, 'Hashing passwords on this device…');
+    put(out, progress);
+    try {
+      const { checkBreaches } = await import('../core/breach.js');
+      const found = await checkBreaches(S.db, (done, total) => { progress.textContent = `Checking ${done} of ${total} hash ranges…`; });
+      clear(out);
+      if (!found.length) put(out, h('p', { class: 'ok-text' }, 'None of your passwords appear in known data breaches.'));
+      else put(out, h('p', { class: 'muted small' }, `${found.length} password${found.length === 1 ? '' : 's'} appeared in data breaches. Change ${found.length === 1 ? 'it' : 'them'} first: attackers try these lists.`),
+        found.map((x) => item(x.entry, `seen ${x.count.toLocaleString()}×`)));
+    } catch (e) {
+      clear(out);
+      put(out, h('p', { class: 'error-text' }, e.message));
+    }
+    btn.disabled = false;
+    btn.lastChild.textContent = 'Check again';
+  } }, icon('shield', 14), h('span', null, 'Check now'));
+  put(box, h('p', { class: 'muted small' }, 'Privately checks your passwords against Have I Been Pwned: only 5 characters of each hash leave this device.'), btn, out);
+  return box;
 }
 
 // ---------- app settings ----------
@@ -202,8 +238,9 @@ export function settingsModal() {
         h('p', { class: 'muted small' }, 'Everything is encrypted with your master keys and stays in this browser on this device.'),
         h('div', { class: 'row gap wrap' },
           h('button', { class: 'btn small danger', onclick: async () => {
-            if (!(await confirmBox('Delete everything on this device?', 'All vaults stored on this device, offline copies, backups and remembered key files will be permanently deleted. Files saved elsewhere are not affected. Download copies first if you need them.', 'Delete everything', true))) return;
+            if (!(await confirmBox('Delete everything on this device?', 'All vaults stored on this device, offline copies, backups, remembered key files and fingerprint unlocks will be permanently deleted. Files saved elsewhere are not affected. Download copies first if you need them.', 'Delete everything', true))) return;
             await device.wipeAll();
+            await import('../platform/biometric.js').then((b) => b.removeAll()).catch(() => {});
             toast('MXPass data on this device deleted', 'ok');
             closeModal();
           } }, 'Delete all MXPass data on this device')));
@@ -238,6 +275,9 @@ export function changeKeyModal() {
     if (pw !== pw2) return (err.textContent = 'Passwords do not match.');
     if (!pw && !keyFile) return (err.textContent = 'Set a password, a key file, or both.');
     await changeMasterKey(S.db, pw, keyFile);
+    // The old master key sealed for fingerprint unlock no longer opens the vault.
+    const hadBio = await import('../platform/biometric.js').then((b) => b.has(S.file.key).then((on) => on && b.remove(S.file.key).then(() => true))).catch(() => false);
+    if (hadBio) toast('Fingerprint unlock was turned off for this vault. Turn it on again with the new key', 'warn');
     closeModal();
     actions.markDirty();
     await actions.save();
@@ -717,19 +757,22 @@ export function exportModal(f = S.file) {
 // ---------- import into an open vault ----------
 export async function importIntoFlow(f = S.file) {
   if (!f?.db || f.readOnly) return;
-  const file = await storage.openAnyFile('.csv,.xml');
+  const file = await storage.openAnyFile('.csv,.xml,.json,.1pux');
   if (!file) return;
   // Phones may drop the extension: recognise the export by its contents.
   const kind = sniffFile(file.name, file.data);
   if (kind === 'xml' && !/\.xml$/i.test(file.name)) file.name += '.xml';
   if (kind === 'csv' && !/\.csv$/i.test(file.name)) file.name += '.csv';
+  if (kind === 'json' && !/\.json$/i.test(file.name)) file.name += '.json';
+  if (kind === 'zip' && !/\.(1pux|zip)$/i.test(file.name)) file.name += '.1pux';
   if (kind === 'kdbx' || kind === 'kdb') return toast('That\'s a KeePass database. Use "Merge another database…" to combine it with this one', 'warn');
   const io = await import('../core/io.js');
   let pv;
-  try { pv = io.previewImport(file.name, file.data); } catch (e) { return toast(e.message, 'error'); }
-  if (!(await confirmBox(`Import ${file.name}?`, `${pv.count} entries will be added to ${f.name} in a new group. Delete the export file afterwards: it isn't encrypted.`, 'Import'))) return;
+  try { pv = await previewWithPassword(io, file); } catch (e) { return toast(e.message, 'error'); }
+  if (!pv) return;
+  if (!(await confirmBox(`Import ${file.name}?`, `${pv.label}: ${pv.count} entries will be added to ${f.name} in a new group. Delete the export file afterwards: it isn't encrypted.`, 'Import'))) return;
   try {
-    const n = await io.importInto(f.db, file.name, file.data);
+    const n = await io.importInto(f.db, file.name, file.data, undefined, pv.prepared);
     actions.markDirty(f);
     actions.rerender();
     toast(`Imported ${n} entries`, 'ok');

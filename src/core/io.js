@@ -1,13 +1,15 @@
 // Import / export (loaded only when used). Everything runs locally; files are read from and
 // written to the user's device only.
-//  - Import: KeePass XML, and CSV from Chrome/Edge, Firefox, Bitwarden, LastPass, 1Password,
-//    KeePassXC, Proton Pass and similar (columns are matched by name).
+//  - Import: KeePass XML; CSV from Chrome/Edge, Firefox, Safari/Apple Passwords, Bitwarden, LastPass,
+//    1Password, KeePassXC, Proton Pass, Dashlane and similar (columns matched by name); Bitwarden JSON
+//    (also password-protected) and 1Password .1pux (import-formats.js, loaded only when needed).
 //  - Export: KeePass XML, CSV, printable HTML. These are UNENCRYPTED, so the UI warns first.
 //  - Demo vault, like KeeWeb's.
 import { kdbxweb, createDatabase, makeCredentials, setField, getField, isProtected, customFieldNames, recycleBin, isInRecycleBin, addAttachment } from './vault.js';
 import { parseOtp, toOtpUri } from './otp.js';
 
 const decoder = new TextDecoder();
+const isZipBytes = (b) => b.length > 4 && b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03 && b[3] === 0x04;
 function asText(data) {
   if (typeof data === 'string') return data;
   return decoder.decode(data instanceof ArrayBuffer ? new Uint8Array(data) : data).replace(/^﻿/, '');
@@ -45,22 +47,25 @@ export function parseCsv(text) {
 const COLS = {
   title: ['title', 'name', 'account', 'item name', 'entry', 'site name'],
   url: ['url', 'login_uri', 'website', 'web site', 'uri', 'login url', 'urls', 'hostname'],
-  username: ['username', 'login_username', 'user name', 'login', 'user', 'email', 'login name'],
+  username: ['username', 'login_username', 'user name', 'login', 'login name', 'user', 'email'],
   password: ['password', 'login_password', 'pass'],
   notes: ['notes', 'note', 'extra', 'comments', 'comment', 'notesplain'],
   totp: ['totp', 'login_totp', 'otp', 'otpauth', 'one-time password', 'otpauth url', '2fa'],
-  group: ['group', 'folder', 'grouping', 'category', 'path'],
+  group: ['group', 'folder', 'grouping', 'category', 'path', 'vault'],
   tags: ['tags', 'labels', 'tag'],
   fields: ['fields'],
 };
-const SKIP = new Set(['favorite', 'fav', 'type', 'reprompt', 'icon', 'last modified', 'created', 'modified', 'timecreated', 'timelastused', 'timepasswordchanged', 'httprealm', 'formactionorigin', 'guid', 'vault', 'archived', 'createtime', 'modifytime', 'id', 'uuid']);
+const SKIP = new Set(['favorite', 'fav', 'type', 'reprompt', 'icon', 'last modified', 'created', 'modified', 'timecreated', 'timelastused', 'timepasswordchanged', 'httprealm', 'formactionorigin', 'guid', 'archived', 'createtime', 'modifytime', 'id', 'uuid']);
 
 function mapColumns(header) {
   const idx = {};
   const lower = header.map((x) => x.trim().toLowerCase());
+  // Names are in priority order (e.g. Proton Pass has both "username" and "email": prefer username).
   for (const [k, names] of Object.entries(COLS)) {
-    const i = lower.findIndex((h) => names.includes(h));
-    if (i >= 0) idx[k] = i;
+    for (const n of names) {
+      const i = lower.indexOf(n);
+      if (i >= 0 && !Object.values(idx).includes(i)) { idx[k] = i; break; }
+    }
   }
   const used = new Set(Object.values(idx));
   const extra = lower.map((hdr, i) => [header[i].trim(), i]).filter(([hdr, i]) => !used.has(i) && hdr && !SKIP.has(hdr.toLowerCase()));
@@ -143,19 +148,58 @@ export function copyTree(db, src, srcDb, dst, { skip = new Set() } = {}) {
   return count;
 }
 
-export function previewImport(name, data) {
+const bytesOf = (data) => (data instanceof Uint8Array ? data : new Uint8Array(data));
+const looksJson = (text) => /^\s*[[{]/.test(text.slice(0, 64));
+
+/**
+ * Look at an export before importing. → { kind, count, needsPassword?, prepared? }
+ * For Bitwarden JSON and 1Password .1pux the decoded records come back as `prepared`, to pass to importInto.
+ * A password-protected Bitwarden export returns { needsPassword: true } until called with { password }.
+ */
+export async function previewImport(name, data, { password } = {}) {
+  const bytes = bytesOf(data);
+  const fmt = await import('./import-formats.js').catch(() => null);
+  if (fmt?.isZip(bytes)) {
+    const records = await fmt.onePuxRecords(bytes);
+    return { kind: '1pux', label: '1Password export', count: records.length, prepared: { records } };
+  }
   const text = asText(data);
-  if (/\.csv$/i.test(name)) return { kind: 'csv', count: csvRecords(text).length };
-  if (/<KeePassFile[\s>]/.test(text)) return { kind: 'xml', count: (text.match(/<Entry>/g) || []).length };
-  throw new Error('Unsupported file. Import a KeePass XML or a CSV export.');
+  if (looksJson(text)) {
+    let json;
+    try { json = JSON.parse(text); } catch { throw new Error('This JSON file is damaged or isn\'t a password export.'); }
+    if (!fmt.isBitwarden(json)) throw new Error('Unsupported JSON file. MXPass imports Bitwarden JSON exports.');
+    if (fmt.bitwardenNeedsPassword(json) && password == null) return { kind: 'bitwarden', label: 'Bitwarden export (password protected)', needsPassword: true };
+    const records = fmt.bitwardenRecords(await fmt.decryptBitwarden(json, password));
+    return { kind: 'bitwarden', label: 'Bitwarden export', count: records.length, prepared: { records } };
+  }
+  if (/<KeePassFile[\s>]/.test(text)) return { kind: 'xml', label: 'KeePass XML export', count: (text.match(/<Entry>/g) || []).length };
+  if (/\.csv$/i.test(name) || text.includes(',') || text.includes(';')) return { kind: 'csv', label: 'CSV export', count: csvRecords(text).length };
+  throw new Error('Unsupported file. Import a KeePass XML, CSV, Bitwarden JSON or 1Password .1pux export.');
 }
 
-/** Import a CSV or KeePass XML file into `db`. Returns the number of entries added. */
-export async function importInto(db, name, data, target) {
-  const text = asText(data);
+/** Add one normalised record (Bitwarden / 1Password importers). */
+async function addRecord(db, root, rec) {
+  const e = addCsvRecord(db, root, { title: rec.title, username: rec.username, password: rec.password, url: rec.url, notes: rec.notes, totp: rec.totp, group: rec.group, tags: '', fields: '', extra: [] });
+  if (rec.tags?.length) e.tags = [...new Set(rec.tags.map(String).filter(Boolean))];
+  (rec.urls || []).slice(1).forEach((u, i) => setField(e, uniqueField(e, `URL ${i + 2}`), u, false));
+  for (const [name, value, prot] of rec.fields || []) if (value) setField(e, uniqueField(e, name), value, !!prot);
+  for (const [name, buf] of rec.files || []) await addAttachment(db, e, name, buf);
+  if (rec.created && !isNaN(rec.created)) e.times.creationTime = rec.created;
+  if (rec.modified && !isNaN(rec.modified)) e.times.lastModTime = rec.modified;
+  return e;
+}
+
+/** Import an export file into `db`. Returns the number of entries added. */
+export async function importInto(db, name, data, target, prepared = null) {
   const root = db.getDefaultGroup();
   const intoRoot = !target && root.entries.length === 0 && root.groups.filter((g) => g !== recycleBin(db)).length === 0;
   const dst = target || (intoRoot ? root : db.createGroup(root, `Imported ${new Date().toLocaleDateString()}`));
+  if (!prepared && (isZipBytes(bytesOf(data)) || looksJson(asText(data)))) prepared = (await previewImport(name, data)).prepared;
+  if (prepared?.records) {
+    for (const r of prepared.records) await addRecord(db, dst, r);
+    return prepared.records.length;
+  }
+  const text = asText(data);
   if (/\.csv$/i.test(name) || !/<KeePassFile[\s>]/.test(text)) {
     const recs = csvRecords(text);
     for (const r of recs) addCsvRecord(db, dst, r);

@@ -19,7 +19,27 @@ import {
 } from './dialogs.js';
 
 let totpTimer = null;
-export function stopTimers() { clearInterval(totpTimer); }
+let syncTimer = null;
+export function stopTimers() { clearInterval(totpTimer); clearInterval(syncTimer); }
+
+/** "Synced 2 min ago"-style label for a cloud vault's sync state. */
+export function syncLabel(f) {
+  const ago = (t) => {
+    const s = Math.round((Date.now() - t) / 1000);
+    if (s < 45) return 'just now';
+    if (s < 3600) return `${Math.round(s / 60)} min ago`;
+    if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+    return new Date(t).toLocaleDateString();
+  };
+  switch (f.syncState) {
+    case 'syncing': return { cls: 'busy', text: 'Syncing…', short: 'Syncing' };
+    case 'pending': return { cls: 'warn', text: 'Waiting to upload', short: 'Pending' };
+    case 'offline': return { cls: 'warn', text: 'Offline · changes saved on this device', short: 'Offline' };
+    case 'auth': return { cls: 'bad', text: 'Sign in again to sync', short: 'Sign in' };
+    case 'error': return { cls: 'bad', text: 'Sync problem · tap to retry', short: 'Retry' };
+    default: return { cls: 'ok', text: f.lastSync ? `Synced ${ago(f.lastSync)}` : 'Synced', short: 'Synced' };
+  }
+}
 
 const SORTS = [['title', 'Title'], ['username', 'Username'], ['url', 'URL'], ['created', 'Date created'], ['modified', 'Date modified'], ['expires', 'Expiry date']];
 const FILTERS = [
@@ -68,6 +88,9 @@ export function renderVault(app) {
   const roBadge = h('span', { class: 'ro-badge', title: 'Opened read-only. Changes cannot be saved.' }, icon('readonly', 13), 'Read-only');
   const saveBtnEl = h('button', { class: 'icon-btn save-btn', onclick: () => actions.save() }, icon('save'));
   const colorDot = h('span', { class: 'db-dot' });
+  // Cloud vaults: sync state; click = sync now.
+  const syncEl = h('button', { class: 'sync-pill', hidden: true, onclick: () => actions.syncNow?.(S.file, { manual: true }) },
+    icon('cloud', 15), h('span', { class: 'sync-text' }));
   const top = h('header', { class: 'topbar' },
     h('button', { class: 'icon-btn nav-toggle', title: 'Vaults and groups', 'aria-label': 'Vaults and groups', onclick: () => toggleDrawer() }, icon('list')),
     h('div', { class: 'brand' }, logo(26), colorDot, titleEl, roBadge),
@@ -75,6 +98,7 @@ export function renderVault(app) {
       h('button', { class: 'icon-btn small search-opts', title: 'Search options', onclick: () => searchOptionsModal(renderList) }, icon('filter', 15))),
     h('div', { class: 'top-actions' },
       h('span', { class: 'top-net' }),
+      syncEl,
       saveBtnEl,
       h('button', { class: 'icon-btn top-extra', title: 'Password generator (Ctrl+G)', onclick: () => generatorModal() }, icon('dice')),
       h('button', { class: 'icon-btn top-extra', title: 'Password health', onclick: healthModal }, icon('shield')),
@@ -145,7 +169,19 @@ export function renderVault(app) {
       const f = S.files.find((x) => x.id === el.dataset.fileDirty);
       el.hidden = !f?.dirty;
     }
+    const cloudFile = storage.isCloud(S.file.handle);
+    syncEl.hidden = !cloudFile;
+    if (cloudFile) {
+      const l = syncLabel(S.file);
+      syncEl.className = `sync-pill ${l.cls}`;
+      syncEl.lastChild.textContent = l.text;
+      syncEl.title = `${l.text}. Click to sync now`;
+      syncEl.setAttribute('aria-label', syncEl.title);
+    }
   }
+  // keep "Synced 2 min ago" current
+  clearInterval(syncTimer);
+  syncTimer = setInterval(() => { if (document.visibilityState === 'visible' && storage.isCloud(S.file?.handle)) updateHeader(); }, 30000);
   actions.updateHeader = updateHeader;
 
   // ---------- moving across files ----------
@@ -207,10 +243,12 @@ export function renderVault(app) {
       item(f.readOnly ? 'Save a copy as…' : 'Save as…', () => actions.save(true, false, f), 'download'),
       actions.cloudOn?.() ? item('Save to cloud…', () => actions.saveToCloud(f), 'cloud') : null,
       item('Download a copy', () => actions.downloadCopy(f), 'download'),
+      actions.bioOn?.() ? item('Fingerprint / face unlock…', () => actions.biometric(f), 'finger') : null,
+      item('Emergency kit…', () => actions.emergencyKit(f), 'key'),
       h('hr'),
       item('Database settings…', dbSettingsModal, 'database'),
       f.readOnly ? null : item('Change master key…', changeKeyModal, 'key'),
-      f.readOnly ? null : item('Import CSV / KeePass XML into…', () => importIntoFlow(f), 'upload'),
+      f.readOnly ? null : item('Import from another app…', () => importIntoFlow(f), 'upload'),
       f.readOnly ? null : item('Merge another database…', mergeFlow, 'merge'),
       item('Export…', () => exportModal(f), 'upload'),
       h('hr'),
@@ -966,8 +1004,10 @@ function menuButton() {
       S.files.length > 1 ? item('Save all', () => actions.saveAll(), 'save', 'Ctrl+Shift+S') : null,
       item(f?.readOnly ? 'Save a copy as…' : 'Save as…', () => actions.save(true), 'download'),
       f && actions.cloudOn?.() ? item('Save to cloud…', () => actions.saveToCloud(f), 'cloud') : null,
+      f && actions.bioOn?.() ? item('Fingerprint / face unlock…', () => actions.biometric(f), 'finger') : null,
+      f ? item('Emergency kit…', () => actions.emergencyKit(f), 'key') : null,
       item('Database settings…', dbSettingsModal, 'database'),
-      f && !f.readOnly ? item('Import CSV / KeePass XML…', () => importIntoFlow(f), 'upload') : null,
+      f && !f.readOnly ? item('Import from another app…', () => importIntoFlow(f), 'upload') : null,
       item('Export…', () => exportModal(f), 'upload'),
       h('hr'),
       // On phones these live here instead of the top bar.

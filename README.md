@@ -30,6 +30,13 @@ MXPass covers the KeePassDX feature set and KeeWeb's way of working with files, 
 - **Export** to KeePass XML, CSV or a printable HTML page; **demo vault** to try things out
 - **Auto-lock picker** on the unlock and create screens: 5 to 60 minutes in 5-minute steps
 
+**New in 1.6**
+- **Fingerprint / face unlock** (Windows Hello, Touch ID, Android) per vault, via WebAuthn with the PRF extension: the master key is sealed with a key only the device's secure hardware can produce after a successful check. Turn it on from the vault menu; the master password always still works. Turned off automatically when the master key changes
+- **Sync status** for cloud vaults (Synced 2 min ago / Syncing / Waiting to upload / Offline / Sign in again) with **Sync now**; changes made on other devices are pulled and merged when MXPass comes back to the foreground and every few minutes
+- **Data-breach check (optional, off by default)** in Password health, using Have I Been Pwned's k-anonymity range API: only the first 5 characters of each password's SHA-1 hash are sent, through the connector page
+- **More importers:** Bitwarden JSON (including password-protected exports, PBKDF2 or Argon2id), 1Password `.1pux` (with attachments and 2FA), Apple Passwords and Proton Pass CSV
+- **Emergency kit:** a printable sheet (or PDF) with the vault's details, a box for the master password, and optionally a QR + text backup of the key file that opens the vault in any KeePass app
+
 **Cloud storage (optional, off by default, new in 1.3)**
 - Open and save vaults in **Dropbox**, **Google Drive**, **OneDrive** or any **WebDAV** server (Nextcloud, ownCloud, Synology…), KeeWeb-style
 - Turn it on in Settings → Cloud storage. Until you do, nothing changes: the app stays blocked from the network
@@ -114,6 +121,12 @@ The redirect URI is the connector page: `https://<your-domain>/cloud` for the st
 | OneDrive | [Microsoft Entra → App registrations](https://entra.microsoft.com/) | Accounts in any org + personal Microsoft accounts; platform "Single-page application" with the redirect URI; delegated `Files.ReadWrite`, `User.Read` |
 
 App keys identify the MXPass app, not a person: once they are built in, **every visitor** can connect their own Dropbox, Google Drive or OneDrive account; each person signs in to their own account and only sees their own files. Build the keys in with environment variables: `VITE_DROPBOX_APP_KEY`, `VITE_GDRIVE_CLIENT_ID`, `VITE_ONEDRIVE_CLIENT_ID` (Vercel project settings for the standalone app; GitHub Actions variables `MXPASS_DROPBOX_APP_KEY`, `MXPASS_GDRIVE_CLIENT_ID`, `MXPASS_ONEDRIVE_CLIENT_ID` in the site repo). These are public client IDs, not secrets.
+
+## Tests
+
+- `npm test`: unit tests (crypto, KDBX, TOTP, importers…)
+- `npm run build && npm run test:e2e`: end-to-end tests in your installed Chrome (cloud with fake Dropbox/WebDAV, fingerprint unlock with a virtual authenticator, breach check, offline mode, phones and 10 screen sizes, imports, emergency kit, older feature suites). `MX_E2E_ELECTRON=1` adds the Electron app (Linux needs `xvfb-run`). Run a subset with `npm run test:e2e -- cloud mobile`.
+- GitHub Actions runs both on every push and pull request and uploads screenshots as the `e2e-results` artifact.
 
 ## Develop
 

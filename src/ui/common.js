@@ -3,7 +3,7 @@ import { h, clear, icon } from './dom.js';
 import { strength } from '../core/strength.js';
 import { glyphFor } from '../core/icons.js';
 
-export const VERSION = '1.5.0';
+export const VERSION = '1.6.0';
 
 // ---------- settings (non-secret, stored locally) ----------
 export const DEFAULT_SETTINGS = {
@@ -13,6 +13,7 @@ export const DEFAULT_SETTINGS = {
   cacheOpened: true, // keep an encrypted offline copy of opened files on this device (KeeWeb-style)
   backupsKeep: 10, // local encrypted backups per database (0 = off)
   rememberKeyFiles: false,
+  breachCheck: false, // optional: check passwords against Have I Been Pwned (k-anonymity)
   cloud: false, // optional cloud storage (Dropbox, Google Drive, OneDrive, WebDAV); off = no network at all
   maskPasswords: true, showUsernames: true, markdownNotes: true, tableView: false, showSubgroups: false, fontSize: 'normal',
   sort: 'title', sortDesc: false,
@@ -175,6 +176,36 @@ export function escapeTop() {
   const m = stack[stack.length - 1];
   if (m) { m.dismiss(); return true; }
   return false;
+}
+
+/** Ask for a password (e.g. an export's password). Resolves with the text, or null if cancelled. */
+export function askPassword(title, text, { label = 'Password', ok = 'OK', error = '' } = {}) {
+  return new Promise((resolve) => {
+    let pw = '', done = false;
+    const finish = (v) => { if (done) return; done = true; close(); resolve(v); };
+    const close = modal(title, h('form', { class: 'stack', onsubmit: (e) => { e.preventDefault(); finish(pw); } },
+      text ? h('p', { class: 'muted' }, text) : null,
+      h('label', { class: 'field' }, h('span', null, label), passwordInput({ autofocus: true, onInput: (v) => (pw = v) })),
+      error ? h('p', { class: 'error-text' }, error) : null,
+      h('div', { class: 'row end' },
+        h('button', { type: 'button', class: 'btn', onclick: () => finish(null) }, 'Cancel'),
+        h('button', { type: 'submit', class: 'btn primary' }, ok))), { onClose: () => finish(null) });
+  });
+}
+
+/** Preview an export, asking for its password if it's encrypted (Bitwarden "password protected"). */
+export async function previewWithPassword(io, file) {
+  let pv = await io.previewImport(file.name, file.data);
+  let error = '';
+  while (pv.needsPassword) {
+    const password = await askPassword(`Open ${file.name}`, 'This Bitwarden export is password protected. Enter the password you chose when exporting. It\'s only used on this device.', { label: 'Export password', ok: 'Decrypt', error });
+    if (password == null) return null;
+    try { pv = await io.previewImport(file.name, file.data, { password }); } catch (e) {
+      if (e.code !== 'BadPassword') throw e;
+      error = 'Wrong export password. Try again.';
+    }
+  }
+  return pv;
 }
 
 export function confirmBox(title, message, okLabel = 'Confirm', danger = false) {

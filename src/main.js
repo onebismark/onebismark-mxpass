@@ -4,7 +4,7 @@ import { h, clear, icon, logo } from './ui/dom.js';
 import {
   S, actions, toast, modal, closeModal, closeAllModals, confirmBox, passwordInput, strengthMeter, footer, put,
   clearClipboard, applyTheme, themeToggle, escapeTop, topModal, newFileRec, unlockedFiles, setActiveFile,
-  AUTOLOCK_CHOICES, clampAutoLock, storeSettings, applyFontSize, fmtDate, humanSize, overlayRoot,
+  AUTOLOCK_CHOICES, clampAutoLock, storeSettings, applyFontSize, fmtDate, humanSize, overlayRoot, previewWithPassword,
 } from './ui/common.js';
 import { KDF_PRESETS } from './core/kdf.js';
 import { isKdb, convertKdb, sniffFile } from './core/kdb-detect.js';
@@ -30,7 +30,11 @@ function ready() {
     .catch((err) => { ready$ = null; throw err; }));
 }
 // Start loading right after the first frame is on screen (doesn't delay it, and it's ready before a click).
-const warmUp = () => requestAnimationFrame(() => setTimeout(() => ready().catch(() => {}), 0));
+const warmUp = () => requestAnimationFrame(() => setTimeout(() => {
+  ready().catch(() => {});
+  // Is fingerprint/face unlock possible here? (tiny module; decides whether its menu item shows)
+  if ('PublicKeyCredential' in window) import('./platform/biometric.js').then((b) => b.available()).then((v) => { S.bioAvailable = v; }, () => {});
+}, 0));
 const openDatabase = async (...a) => (await ready(), E.openDatabase(...a));
 const saveDatabase = async (...a) => (await ready(), E.saveDatabase(...a));
 const generateKeyFile = async (...a) => (await ready(), E.generateKeyFile(...a));
@@ -232,7 +236,7 @@ async function openCloudFlow() {
 
 async function openFlow() {
   let file;
-  try { file = await storage.openDatabaseFile('.kdbx,.kdb,.xml,.csv'); } catch (e) { return toast(e.message, 'error'); }
+  try { file = await storage.openDatabaseFile('.kdbx,.kdb,.xml,.csv,.json,.1pux'); } catch (e) { return toast(e.message, 'error'); }
   if (!file) return;
   openPicked(file);
 }
@@ -246,16 +250,19 @@ function openPicked(file) {
   if (kind === 'kdbx' && !/\.kdbx$/i.test(name)) name = `${name.replace(/\.(bin|dat|tmp)$/i, '')}.kdbx`;
   if (kind === 'xml' && !/\.xml$/i.test(name)) name = `${name}.xml`;
   if (kind === 'csv' && !/\.csv$/i.test(name)) name = `${name}.csv`;
-  if (kind === 'xml' || kind === 'csv') return importAsNewVault({ ...file, name });
+  if (kind === 'json' && !/\.json$/i.test(name)) name = `${name}.json`;
+  if (kind === 'zip' && !/\.(1pux|zip)$/i.test(name)) name = `${name}.1pux`;
+  if (['xml', 'csv', 'json', 'zip'].includes(kind)) return importAsNewVault({ ...file, name });
   renderUnlock({ name, data: file.data, handle: file.handle ?? file.path ?? null, mtime: file.mtime });
 }
 
 async function importAsNewVault(file) {
   const io = await import('./core/io.js');
   let preview;
-  try { preview = io.previewImport(file.name, file.data); } catch (e) { return toast(e.message, 'error'); }
-  toast(`${preview.count} entries found in ${file.name}. Choose a master password for the new vault`);
-  createFlow({ name: file.name.replace(/\.(xml|csv)$/i, ''), importFile: file });
+  try { preview = await previewWithPassword(io, file); } catch (e) { return toast(e.message, 'error'); }
+  if (!preview) return;
+  toast(`${preview.count} entries found in ${file.name} (${preview.label}). Choose a master password for the new vault`);
+  createFlow({ name: file.name.replace(/\.(xml|csv|json|1pux)$/i, ''), importFile: { ...file, prepared: preview.prepared } });
 }
 
 async function openDemo() {
@@ -289,19 +296,44 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
   const err = h('p', { class: 'error-text' });
   const btn = h('button', { type: 'submit', class: 'btn primary big wide' }, icon('unlock'), h('span', null, fromLock ? 'Unlock' : 'Open vault'));
   const others = S.files.length > 0;
-  const submit = async (e) => {
+  const submit = (e) => {
     e.preventDefault();
-    if (busy) return;
-    busy = true;
-    err.textContent = '';
-    btn.disabled = true;
-    btn.lastChild.textContent = 'Unlocking…';
-    try {
+    return openWith(async () => {
       const db = legacy
         ? await convertKdb(data, pwEl.value, keyFile, name.replace(/\.kdb$/i, ''))
         : await ready().then(() => openDatabase(data, makeCredentials(pwEl.value, keyFile)));
       pwEl.value = '';
       if (keyFile && rememberKey && S.settings.rememberKeyFiles) device.rememberKeyFile(key, keyName, keyFile).catch(() => {});
+      return db;
+    });
+  };
+  // Fingerprint / face unlock (when turned on for this vault on this device).
+  const bioBtn = h('button', { type: 'button', class: 'btn big wide bio-btn', hidden: true, onclick: () => openWith(async () => {
+    const bio = await import('./platform/biometric.js');
+    const parts = await bio.unlock(key);
+    await ready();
+    try { return await openDatabase(data, E.credentialsFromParts(parts)); } catch (ex) {
+      if (ex?.code === 'InvalidKey') { await bio.remove(key).catch(() => {}); bioBtn.hidden = true; throw new Error('The master key was changed, so fingerprint unlock was turned off for this vault. Use your master password.'); }
+      throw ex;
+    }
+  }, bioBtn) }, icon('finger'), h('span', null, 'Unlock with fingerprint or face'));
+  if (!legacy && 'PublicKeyCredential' in window) {
+    import('./platform/biometric.js').then((bio) => bio.has(key)).then((on) => {
+      if (!on) return;
+      bioBtn.hidden = false;
+      bioBtn.focus();
+    }, () => {});
+  }
+  /** Runs an unlock attempt and then opens the vault. */
+  async function openWith(getDb, button = btn) {
+    if (busy) return;
+    busy = true;
+    err.textContent = '';
+    button.disabled = true;
+    const label = button.lastChild.textContent;
+    button.lastChild.textContent = 'Unlocking…';
+    try {
+      const db = await getDb();
       S.lastActivity = Date.now();
       if (fromLock) {
         lockedFile.db = db;
@@ -325,14 +357,14 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
       }
     } catch (ex) {
       const code = ex?.code || '';
-      err.textContent = code === 'InvalidKey' ? 'Wrong master password or key file.' : `Could not open: ${ex.message || ex}`;
-      btn.disabled = false;
-      btn.lastChild.textContent = fromLock ? 'Unlock' : 'Open vault';
-      pwEl.select();
+      if (code !== 'cancelled') err.textContent = code === 'InvalidKey' ? 'Wrong master password or key file.' : `Could not open: ${ex.message || ex}`;
+      button.disabled = false;
+      button.lastChild.textContent = label;
+      if (button === btn) pwEl.select();
     } finally {
       busy = false;
     }
-  };
+  }
   clear(app).appendChild(
     h('main', { class: 'welcome' },
       welcomeBar(),
@@ -340,6 +372,7 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
         logo(56),
         h('h1', { class: 'small-h' }, fromLock ? 'Vault ' : 'Unlock ', h('em', null, fromLock ? 'locked' : 'database')),
         h('p', { class: 'file-pill' }, icon(storage.isDevice(handle) ? 'database' : storage.isCloud(handle) ? 'cloud' : 'folder', 15), name, storage.isCloud(handle) ? h('span', { class: 'muted small' }, ` · ${cloud.providerName(handle.cloud)}`) : null),
+        bioBtn,
         legacy ? h('p', { class: 'note' }, 'This is a KeePass 1.x (.kdb) file. MXPass opens it and saves it as a new KDBX 4 file. Your original file isn\'t changed.') : null,
         h('label', { class: 'field' }, h('span', null, 'Master password'),
           passwordInput({ ref: (el) => (pwEl = el), autofocus: true, placeholder: 'Enter master password' })),
@@ -405,7 +438,7 @@ function createFlow({ name: initialName = 'My Vault', importFile = null } = {}) 
       let imported = 0;
       if (importFile) {
         const io = await import('./core/io.js');
-        imported = await io.importInto(db, importFile.name, importFile.data);
+        imported = await io.importInto(db, importFile.name, importFile.data, undefined, importFile.prepared);
       }
       closeModal();
       toast('Encrypting vault…');
@@ -504,6 +537,11 @@ function warmWords() {
 /** After a file is opened or created: recent list, offline copy, other-tab check. */
 async function afterOpen(rec, originalBytes) {
   warmWords();
+  if (storage.isCloud(rec.handle)) {
+    rec.lastSync = Date.now();
+    rec.syncState = 'synced';
+    setTimeout(() => syncNow(rec), 1500); // confirms it's current (or shows Offline if opened from the offline copy)
+  }
   if (rec.handle && !storage.isDevice(rec.handle) && S.settings.rememberRecent) {
     if (storage.isCloud(rec.handle)) cloud.recentAdd(rec.handle); else recent.add(rec.handle, rec.name);
   }
@@ -689,10 +727,13 @@ async function saveNow(as, quiet, f) {
     if (as || !f.handle) handle = await storage.saveAs(f.name || 'vault.kdbx', blob, 'kdbx');
     else if (storage.isCloud(f.handle)) {
       try {
+        setSync(f, 'syncing');
         const r = await uploadToCloud(f, blob, quiet);
-        if (!r) return false;
+        if (!r) { setSync(f, f.dirty ? 'pending' : 'synced'); return false; }
         handle = r.handle;
         blob = r.blob;
+        f.lastSync = Date.now();
+        f.syncState = 'synced';
         f.pendingUpload = false;
         if (S.settings.cacheOpened && device.supported) device.putFile({ id: device.cacheIdFor(f.key), name: f.name, data: blob, origin: 'cache', remoteMtime: r.mtime }).catch(() => {});
         f.mtime = r.mtime;
@@ -700,7 +741,7 @@ async function saveNow(as, quiet, f) {
         // Couldn't reach the cloud: keep the changes safe on this device and upload later.
         if (device.supported) await device.putFile({ id: device.cacheIdFor(f.key), name: f.name, data: blob, origin: 'cache', remoteMtime: f.mtime ?? null }).catch(() => {});
         f.pendingUpload = true;
-        actions.updateHeader?.();
+        setSync(f, e.code === 'auth' ? 'auth' : e.code === 'offline' ? 'offline' : 'error');
         if (e.code === 'auth') cloudReconnectToast(f, e.message);
         else if (!quiet || !cloudOfflineWarned) toast(e.code === 'offline' ? `Saved on this device. Couldn't reach ${cloud.providerName(f.handle.cloud)}, so it will upload when you're back online` : `Saved on this device. ${e.message}`, 'warn');
         cloudOfflineWarned = true;
@@ -737,6 +778,92 @@ async function saveNow(as, quiet, f) {
   }
 }
 let cloudOfflineWarned = false;
+
+// ---------- cloud sync ----------
+function setSync(f, state) {
+  f.syncState = state;
+  if (f === S.file) actions.updateHeader?.();
+}
+/**
+ * Bring a cloud vault up to date in both directions: one cheap metadata request; if the cloud copy
+ * changed (edited on another device), pull it and merge it in; if there are local changes, upload them.
+ * Runs on "Sync now", when MXPass comes back to the foreground, and every few minutes while open.
+ */
+async function syncNow(f = S.file, { manual = false } = {}) {
+  if (!f?.db || !storage.isCloud(f.handle) || f.readOnly) return;
+  if (f.syncing) return f.syncing;
+  f.syncing = (async () => {
+    // Don't merge under someone's fingers: wait until the entry editor is closed.
+    if (!manual && S.editing && f === S.file) return;
+    if (f.dirty || f.pendingUpload) { await save(false, !manual, f); return; } // the upload merges remote changes itself
+    setSync(f, 'syncing');
+    try {
+      const st = await cloud.stat(f.handle);
+      if (st.rev && st.rev !== f.handle.rev) {
+        const remote = await cloud.read(f.handle);
+        const other = await openDatabase(remote.data, f.db.credentials).catch(() => null);
+        if (!other || !other.getDefaultGroup().uuid.equals(f.db.getDefaultGroup().uuid)) {
+          setSync(f, 'error');
+          if (manual) toast('The cloud copy can\'t be opened with this master key (was it changed on another device?). Close and reopen the vault', 'warn');
+          return;
+        }
+        f.db.merge(other);
+        f.handle = { ...f.handle, rev: remote.handle.rev };
+        if (S.settings.cacheOpened && device.supported) device.putFile({ id: device.cacheIdFor(f.key), name: f.name, data: remote.data, origin: 'cache', remoteMtime: remote.mtime }).catch(() => {});
+        actions.rerender?.();
+        scheduleSnapshot();
+        toast(`Updated with changes from another device (${f.name})`, 'ok');
+      } else if (manual) toast(`${f.name} is up to date`, 'ok');
+      f.lastSync = Date.now();
+      setSync(f, 'synced');
+    } catch (e) {
+      setSync(f, e.code === 'auth' ? 'auth' : e.code === 'offline' ? 'offline' : 'error');
+      if (e.code === 'auth' && manual) cloudReconnectToast(f, e.message);
+      else if (manual) toast(e.code === 'offline' ? 'You\'re offline. Changes stay on this device until you\'re back online' : `Sync failed: ${e.message}`, 'warn');
+    }
+  })().finally(() => { f.syncing = null; });
+  return f.syncing;
+}
+let lastAutoSync = 0;
+function autoSync() {
+  if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+  if (Date.now() - lastAutoSync < 30000) return;
+  lastAutoSync = Date.now();
+  for (const f of unlockedFiles()) if (storage.isCloud(f.handle)) syncNow(f);
+}
+document.addEventListener('visibilitychange', autoSync);
+setInterval(autoSync, 3 * 60000);
+
+/** Fingerprint / face unlock for one vault on this device: show its state, turn it on or off. */
+async function biometricModal(f = S.file) {
+  if (!f?.db) return;
+  const bio = await import('./platform/biometric.js');
+  if (!(await bio.available())) return toast('This device has no fingerprint, face or PIN unlock that MXPass can use', 'warn');
+  const on = await bio.has(f.key);
+  const parts = E.credentialParts(f.db);
+  let close;
+  close = modal('Fingerprint / face unlock', h('div', { class: 'stack' },
+    h('p', { class: 'muted' }, on
+      ? `On for ${f.name} on this device. You can still unlock with your master password at any time.`
+      : `Unlock ${f.name} on this device with your fingerprint, face or device PIN (Windows Hello, Touch ID, Android). Your master key is encrypted with a key only this device's secure hardware can produce after a successful check. Nothing leaves the device.`),
+    on ? null : h('p', { class: 'note small' }, 'Anyone who can unlock this device with their fingerprint or face will be able to open this vault. Keep your master password: you still need it on other devices, and if the master key changes.'),
+    parts.chalResp ? h('p', { class: 'error-text' }, 'This vault uses a YubiKey, which fingerprint unlock can\'t replace.') : null,
+    h('div', { class: 'row end wrap' },
+      h('button', { class: 'btn', onclick: () => close() }, 'Close'),
+      on
+        ? h('button', { class: 'btn danger', onclick: async () => { await bio.remove(f.key); close(); toast('Fingerprint unlock turned off for this vault'); } }, 'Turn off')
+        : h('button', { class: 'btn primary', disabled: parts.chalResp, onclick: async (e) => {
+          e.currentTarget.disabled = true;
+          try {
+            await bio.enable(f.key, f.name, parts);
+            close();
+            toast(`Fingerprint unlock is on for ${f.name}`, 'ok');
+          } catch (ex) {
+            e.currentTarget.disabled = false;
+            if (ex.code !== 'cancelled') toast(ex.message, 'error');
+          }
+        } }, icon('finger', 16), 'Turn on'))));
+}
 
 /**
  * Upload a vault to its cloud file without fuss. The upload only replaces the revision we last saw;
@@ -855,6 +982,8 @@ function unlockFile(f) {
 
 Object.assign(actions, {
   save, saveAll, lock, closeVault, closeFile, markDirty, canAutoSave, downloadCopy, unlockFile, saveToCloud, openCloud: openCloudFlow, cloudOn: () => cloud.enabled(),
+  biometric: biometricModal, bioOn: () => !!S.bioAvailable, syncNow,
+  emergencyKit: async (f = S.file) => { if (f?.db) (await import('./ui/emergency.js')).emergencyKitModal(f, E.credentialParts(f.db)); },
   openAnother: openFlow, newDatabase: () => createFlow(), openDemo, showOpenScreen: renderWelcome,
 });
 

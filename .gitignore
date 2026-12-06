@@ -7,3 +7,4 @@ src-tauri/gen/
 *.keyx
 .DS_Store
 dist-site/
+test-results/

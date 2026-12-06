@@ -647,3 +647,41 @@ body { overscroll-behavior-y: none; }
   .btn:hover { transform: none; }
   .entry:hover:not(.active), .group:hover:not(.active) { background: transparent; }
 }
+.bio-btn { border-color: var(--accent); color: var(--accent); }
+.bio-btn svg { width: 20px; height: 20px; }
+
+/* cloud sync status */
+.sync-pill {
+  display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; margin-right: 4px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--panel2); color: var(--muted); cursor: pointer; white-space: nowrap;
+  font-family: var(--mono); font-size: 11px; letter-spacing: .03em;
+}
+.sync-pill:hover { border-color: var(--accent); color: var(--text); }
+.sync-pill.ok svg { color: var(--ok); }
+.sync-pill.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+.sync-pill.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
+.sync-pill.busy svg { animation: pulse 1s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .35; } }
+@media (max-width: 1279px) { .sync-pill .sync-text { display: none; } .sync-pill { width: 34px; padding: 0; justify-content: center; } }
+
+/* emergency kit (print only) */
+#print-root { display: none; }
+@media print {
+  @page { margin: 16mm; }
+  body > *:not(#print-root) { display: none !important; }
+  #print-root { display: block; color: #111; background: #fff; }
+  .kit { font: 11.5pt/1.45 var(--font-body, system-ui, sans-serif); color: #111; }
+  .kit h1 { font-size: 22pt; margin: 0; color: #111; }
+  .kit h2 { font-size: 13pt; margin: 18pt 0 6pt; color: #111; border-bottom: 1px solid #ccc; padding-bottom: 3pt; }
+  .kit-head { display: flex; align-items: center; gap: 12pt; }
+  .kit-head p { margin: 2pt 0 0; color: #444; }
+  .kit dl { display: grid; grid-template-columns: max-content 1fr; gap: 4pt 14pt; margin: 6pt 0 0; }
+  .kit dt { font-weight: 700; } .kit dd { margin: 0; word-break: break-word; }
+  .kit-box { height: 13mm; border: 1.5px solid #111; border-radius: 3mm; margin-top: 6pt; }
+  .kit-hint { color: #444; margin: 0; }
+  .kit-key-row { display: grid; grid-template-columns: 52mm 1fr; gap: 12pt; align-items: start; }
+  .kit-qr svg { width: 52mm; height: 52mm; }
+  .kit pre { font: 8.5pt/1.35 var(--mono, monospace); white-space: pre-wrap; word-break: break-all; border: 1px solid #ccc; padding: 6pt; border-radius: 2mm; margin: 6pt 0 0; }
+  .kit footer { margin-top: 20pt; font-size: 9pt; color: #555; }
+  .kit section, .kit-key-row { break-inside: avoid; }
+}

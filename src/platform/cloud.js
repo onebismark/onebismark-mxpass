@@ -8,13 +8,15 @@ import { S } from '../ui/common.js';
 export { PROVIDERS, cloudAvailable, cloudUrl };
 
 export const enabled = () => cloudAvailable() && !!S.settings.cloud;
+/** The connector page is needed for cloud storage or the breach check (both optional, both off by default). */
+export const connectorOn = () => cloudAvailable() && !!(S.settings.cloud || S.settings.breachCheck);
 export const isCloud = (h) => !!(h && typeof h === 'object' && h.cloud);
 export const keyFor = handleKeyFor;
 export const providerName = (p) => PROVIDERS[p]?.name || p;
 
 /** While cloud storage is off, forbid frames for the rest of this page's life (defence in depth). */
 export function lockdownIfDisabled() {
-  if (enabled()) return;
+  if (connectorOn()) return;
   const m = document.createElement('meta');
   m.httpEquiv = 'Content-Security-Policy';
   m.content = "frame-src 'none'"; // frames only: the offline service worker must still register
@@ -28,7 +30,7 @@ const pending = new Map();
 let seq = 0;
 
 function bridge() {
-  if (!enabled()) return Promise.reject(Object.assign(new Error('Cloud storage is turned off. Turn it on in Settings.'), { code: 'off' }));
+  if (!connectorOn()) return Promise.reject(Object.assign(new Error('This needs an optional network feature that is turned off. Turn it on in Settings.'), { code: 'off' }));
   if (ready) return ready;
   ready = new Promise((resolve, reject) => {
     const timer = setTimeout(() => { ready = null; frame?.remove(); frame = null; reject(new Error('The cloud connector did not load. Reload the page and try again.')); }, 15000);
@@ -66,6 +68,8 @@ async function call(method, ...args) {
 const copy = (data) => (data instanceof ArrayBuffer ? data.slice(0) : data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
 
 export const status = () => call('status');
+/** Have I Been Pwned range lookups: only 5-character SHA-1 prefixes are sent. */
+export const pwnedRanges = (prefixes) => call('pwned', prefixes);
 export const list = (provider, acct) => call('list', provider, acct);
 export const disconnect = (provider, acct = 'default') => call('disconnect', provider, acct);
 export const disconnectAll = () => call('disconnectAll');
@@ -81,6 +85,11 @@ export async function read(h) {
 }
 export async function mtime(h) {
   return (await call('stat', h.cloud, h.acct, h.id)).modified ?? null;
+}
+/** Current revision and modification time of a cloud file (one small request). */
+export async function stat(h) {
+  const m = await call('stat', h.cloud, h.acct, h.id);
+  return { rev: m.rev || null, modified: m.modified ?? null };
 }
 /** Upload. With a known revision this fails with code 'conflict' if the file changed elsewhere. */
 export async function write(h, data, { force = false } = {}) {

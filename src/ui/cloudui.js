@@ -9,12 +9,13 @@ const ORDER = ['dropbox', 'gdrive', 'onedrive', 'webdav'];
 /** Settings → Cloud storage. */
 export function cloudSettingsSection() {
   if (!cloud.cloudAvailable()) {
-    return [h('h3', { class: 'sec-title' }, 'Cloud storage'),
-      h('p', { class: 'muted small' }, 'Cloud storage (Dropbox, Google Drive, OneDrive, WebDAV) is available in the web version of MXPass. The desktop app keeps your files on this computer only.')];
+    return [h('h3', { class: 'sec-title' }, 'Online features'),
+      h('p', { class: 'muted small' }, 'Cloud storage (Dropbox, Google Drive, OneDrive, WebDAV) and the data-breach check are available in the web version of MXPass. The desktop app stays fully offline.')];
   }
   const s = S.settings;
   const box = h('div', { class: 'stack' });
   const wasOn = cloud.enabled();
+  const connectorWas = cloud.connectorOn();
   const reloadRow = h('div', { class: 'note', hidden: true },
     h('span', null, 'Reload MXPass to apply this change. '),
     h('button', { class: 'btn small primary', onclick: () => location.reload() }, 'Reload now'));
@@ -25,20 +26,32 @@ export function cloudSettingsSection() {
         'Turn on'))) { e.target.checked = false; return; }
       s.cloud = e.target.checked;
       storeSettings();
-      reloadRow.hidden = s.cloud === wasOn;
+      reloadRow.hidden = cloud.connectorOn() === connectorWas && s.cloud === wasOn;
       if (!s.cloud && wasOn) toast('Cloud storage will be off after reloading. Connected accounts stay signed in until you disconnect them', 'warn');
     } }),
     'Use cloud storage (optional)');
+  const breach = h('label', { class: 'check' },
+    h('input', { type: 'checkbox', checked: !!s.breachCheck, onchange: async (e) => {
+      if (e.target.checked && !(await confirmBox('Turn on the data-breach check?',
+        'Password health can check your passwords against Have I Been Pwned\'s list of passwords exposed in data breaches. Privately: each password is hashed on this device and only the first 5 characters of the hash are sent; the match is made here. Your passwords never leave this device. The check only runs when you start it.',
+        'Turn on'))) { e.target.checked = false; return; }
+      s.breachCheck = e.target.checked;
+      storeSettings();
+      reloadRow.hidden = cloud.connectorOn() === connectorWas && s.cloud === wasOn;
+    } }),
+    'Check passwords against known data breaches (optional)');
   put(box,
     toggle,
     h('p', { class: 'muted small' }, 'Off by default. While it\'s off, MXPass is completely blocked from the network. When it\'s on, a separate connector page talks only to the services you connect, and only ever handles the encrypted vault file.'),
+    breach,
+    h('p', { class: 'muted small' }, 'Off by default. Uses Have I Been Pwned\'s k-anonymity range search: only 5 characters of each password\'s SHA-1 hash are sent, never the password. Run it from Password health.'),
     reloadRow);
   if (wasOn) {
     const list = h('div', { class: 'stack' }, h('p', { class: 'muted small' }, 'Checking connected accounts…'));
     put(box, list);
     renderAccounts(list);
   }
-  return [h('h3', { class: 'sec-title' }, 'Cloud storage'), box];
+  return [h('h3', { class: 'sec-title' }, 'Online features'), box];
 }
 
 async function renderAccounts(list) {
