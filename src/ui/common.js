@@ -3,21 +3,34 @@ import { h, clear, icon } from './dom.js';
 import { strength } from '../core/health.js';
 import { glyphFor } from '../core/icons.js';
 
-export const VERSION = '1.1.0';
+export const VERSION = '1.2.0';
 
 // ---------- settings (non-secret, stored locally) ----------
 export const DEFAULT_SETTINGS = {
   theme: 'system', // 'light' (off-white) | 'dark' | 'system'
-  autoLockMin: 5, clipboardSec: 20, lockOnHide: false, autoSave: true, rememberRecent: true, stayUnlocked: true,
-  maskPasswords: true, showUsernames: true,
+  autoLockMin: 15, // 5–60 in steps of 5, chosen when unlocking
+  clipboardSec: 20, lockOnHide: false, autoSave: true, rememberRecent: true, stayUnlocked: true,
+  cacheOpened: true, // keep an encrypted offline copy of opened files on this device (KeeWeb-style)
+  backupsKeep: 10, // local encrypted backups per database (0 = off)
+  rememberKeyFiles: false,
+  maskPasswords: true, showUsernames: true, markdownNotes: true, tableView: false, showSubgroups: false, fontSize: 'normal',
   sort: 'title', sortDesc: false,
-  search: { title: true, username: true, url: true, notes: true, custom: true, tags: true, caseSensitive: false, regex: false, currentGroup: false, includeBin: false },
+  search: { title: true, username: true, url: true, notes: true, custom: true, tags: true, password: false, history: false, caseSensitive: false, regex: false, currentGroup: false, includeBin: false },
 };
+export const AUTOLOCK_CHOICES = Array.from({ length: 12 }, (_, i) => (i + 1) * 5); // 5, 10 … 60
+export function clampAutoLock(m) {
+  const n = Math.round((Number(m) || 15) / 5) * 5;
+  return Math.min(60, Math.max(5, n));
+}
 function loadSettings() {
   try {
     const s = JSON.parse(localStorage.getItem('mxpass.settings') || '{}');
     return { ...DEFAULT_SETTINGS, ...s, search: { ...DEFAULT_SETTINGS.search, ...(s.search || {}) } };
   } catch { return structuredClone(DEFAULT_SETTINGS); }
+}
+export function applyFontSize() {
+  const map = { small: '13px', normal: '14px', large: '15.5px' };
+  document.documentElement.style.setProperty('--app-font', map[S.settings.fontSize] || map.normal);
 }
 export function storeSettings() {
   try { localStorage.setItem('mxpass.settings', JSON.stringify(S.settings)); } catch { /* unavailable */ }
@@ -26,12 +39,49 @@ export function storeSettings() {
 // ---------- app state ----------
 export const S = {
   screen: 'welcome',
-  db: null, fileName: '', handle: null, dirty: false, readOnly: false, convertedFrom: null,
-  lockedBlob: null,
+  files: [], // open databases (KeeWeb-style workspace)
+  file: null, // the active one
   group: null, filter: null, entry: null, editing: false, search: '',
   settings: loadSettings(),
   lastActivity: Date.now(),
 };
+S.settings.autoLockMin = clampAutoLock(S.settings.autoLockMin);
+
+// S.db, S.dirty, … are shortcuts to the active file, so single-file code keeps working.
+for (const [key, field, empty] of [['db', 'db', null], ['fileName', 'name', ''], ['handle', 'handle', null], ['dirty', 'dirty', false],
+  ['readOnly', 'readOnly', false], ['convertedFrom', 'convertedFrom', null], ['lockedBlob', 'lockedBlob', null]]) {
+  Object.defineProperty(S, key, {
+    get() { return S.file ? S.file[field] : empty; },
+    set(v) { if (S.file) S.file[field] = v; },
+    enumerable: true,
+  });
+}
+
+const FILE_COLORS = ['#cfaa5a', '#5ac8cf', '#a78bfa', '#4ade80', '#f472b6', '#fb923c'];
+let fileSeq = 0;
+export function newFileRec(props) {
+  const used = new Set(S.files.map((f) => f.color));
+  const color = FILE_COLORS.find((c) => !used.has(c)) || FILE_COLORS[fileSeq % FILE_COLORS.length];
+  return { id: `f${++fileSeq}`, db: null, name: 'vault.kdbx', handle: null, dirty: false, readOnly: false, convertedFrom: null, lockedBlob: null, mtime: null, color, ...props };
+}
+export function unlockedFiles() {
+  return S.files.filter((f) => f.db);
+}
+/** Which open file an entry or group belongs to. */
+export function fileOf(item) {
+  if (!item) return null;
+  let top = item;
+  while (top.parentGroup) top = top.parentGroup;
+  return S.files.find((f) => f.db && f.db.getDefaultGroup() === top) || null;
+}
+export function setActiveFile(f) {
+  if (f) S.file = f;
+}
+
+/** Where pop-ups (modals, menus, toasts) are attached. */
+export function overlayRoot() {
+  return document.getElementById('mxp') || document.body;
+}
 
 /** Late-bound actions registered by main.js (avoids circular imports). */
 export const actions = {};
@@ -47,7 +97,7 @@ export function applyTheme() {
   const t = effectiveTheme();
   document.documentElement.dataset.theme = t;
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.content = t === 'light' ? '#f6f3ec' : '#0b0e17';
+  if (meta) meta.content = t === 'light' ? '#f5f3ee' : '#09090e';
   for (const b of document.querySelectorAll('.theme-toggle')) {
     clear(b).appendChild(icon(t === 'light' ? 'moon' : 'sun'));
     b.title = t === 'light' ? 'Switch to dark mode' : 'Switch to off-white mode';

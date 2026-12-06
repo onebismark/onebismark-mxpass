@@ -56,37 +56,38 @@ export function expiryFrom(lastActivity, autoLockMin) {
   return lastActivity + (autoLockMin > 0 ? autoLockMin * 60000 : MAX_MS);
 }
 
-/** Save the open vault so a refresh of this tab can reopen it. */
-export async function store({ db, meta, expiresAt }) {
+/** Save the open vaults so a refresh of this tab can reopen them. files: [{ db, meta }] */
+export async function store({ files, expiresAt }) {
   if (!supported) return;
   let id = tabId();
   if (!id) {
     id = crypto.randomUUID();
     try { sessionStorage.setItem(TAB_KEY, id); } catch { return; }
   }
-  const c = db.credentials;
-  const { handleObj = null, ...plainMeta } = meta;
-  const payload = {
-    v: 1,
-    pw: c.passwordHash ? Array.from(c.passwordHash.getBinary()) : null,
-    kf: c.keyFileHash ? Array.from(c.keyFileHash.getBinary()) : null,
-    meta: plainMeta,
-    security: getSecurity(db),
-  };
-  const xml = await db.saveXml();
+  const handles = [];
+  const parts = [];
+  for (const { db, meta } of files) {
+    const c = db.credentials;
+    const { handleObj = null, ...plainMeta } = meta;
+    handles.push(handleObj);
+    parts.push({
+      pw: c.passwordHash ? Array.from(c.passwordHash.getBinary()) : null,
+      kf: c.keyFileHash ? Array.from(c.keyFileHash.getBinary()) : null,
+      meta: plainMeta,
+      security: getSecurity(db),
+      xml: await db.saveXml(),
+    });
+  }
   const key = await sealingKey(true);
-  const iv1 = crypto.getRandomValues(new Uint8Array(12));
-  const iv2 = crypto.getRandomValues(new Uint8Array(12));
-  const secret = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv1 }, key, new TextEncoder().encode(JSON.stringify(payload)));
-  const vault = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv2 }, key, new TextEncoder().encode(xml));
-  payload.pw?.fill(0); payload.kf?.fill(0);
-  const rec = { iv1, secret, iv2, vault, handle: handleObj, expiresAt };
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify({ v: 2, parts })));
+  const rec = { iv, sealed, handles, expiresAt };
   try {
     await put(`s:${id}`, rec);
   } catch {
-    // File handle not storable here: keep the session; saving will just ask for a location again.
-    rec.handle = null;
-    await put(`s:${id}`, rec);
+    // Some file handles can't be stored: keep the session; saving will just ask for a location again.
+    rec.handles = handles.map((h) => (h && typeof h === 'object' && h.device ? h : typeof h === 'string' ? h : null));
+    try { await put(`s:${id}`, rec); } catch { rec.handles = handles.map(() => null); await put(`s:${id}`, rec); }
   }
 }
 
@@ -100,27 +101,31 @@ export async function touch(expiresAt) {
   } catch { /* ignore */ }
 }
 
-/** Reopen the vault saved for this tab, if any and not expired. Returns { db, meta, handle } or null. */
+/** Reopen the vaults saved for this tab, if any and not expired. Returns [{ db, meta, handle }] or null. */
 export async function restore() {
   if (!supported) return null;
   await purgeExpired();
   const id = tabId();
   if (!id) return null;
   const rec = await get(`s:${id}`).catch(() => null);
-  if (!rec) return null;
+  if (!rec || !rec.sealed) return null;
   if (Date.now() > rec.expiresAt) { await clear(); return null; }
   const key = await sealingKey(false);
   if (!key) { await clear(); return null; }
   try {
-    const payload = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: rec.iv1 }, key, rec.secret)));
-    const xml = new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: rec.iv2 }, key, rec.vault));
-    const credentials = new kdbxweb.Credentials(null, null);
-    if (payload.pw) credentials.passwordHash = ProtectedValue.fromBinary(new Uint8Array(payload.pw));
-    if (payload.kf) credentials.keyFileHash = ProtectedValue.fromBinary(new Uint8Array(payload.kf));
-    const db = await kdbxweb.Kdbx.loadXml(xml, credentials);
-    // Re-apply the file's own encryption settings (loading from XML resets them to weak defaults).
-    if (payload.security) setSecurity(db, payload.security);
-    return { db, meta: payload.meta, handle: rec.handle };
+    const { parts } = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: rec.iv }, key, rec.sealed)));
+    const out = [];
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      const credentials = new kdbxweb.Credentials(null, null);
+      if (p.pw) credentials.passwordHash = ProtectedValue.fromBinary(new Uint8Array(p.pw));
+      if (p.kf) credentials.keyFileHash = ProtectedValue.fromBinary(new Uint8Array(p.kf));
+      const db = await kdbxweb.Kdbx.loadXml(p.xml, credentials);
+      // Re-apply the file's own encryption settings (loading from XML resets them to weak defaults).
+      if (p.security) setSecurity(db, p.security);
+      out.push({ db, meta: p.meta, handle: rec.handles?.[i] ?? null });
+    }
+    return out;
   } catch {
     await clear();
     return null;

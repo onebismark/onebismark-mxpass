@@ -1,5 +1,8 @@
 import { defineConfig } from 'vite';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 
 // Strict CSP for production builds. No outside hosts: connect-src is limited to the app's own origin.
 // 'wasm-unsafe-eval' is needed only to compile the bundled Argon2 WebAssembly.
@@ -33,7 +36,11 @@ function securityPlugin(isTauri, t) {
   return {
     name: 'mxpass-security',
     apply: 'build',
-    transformIndexHtml(html) {
+    transformIndexHtml(html, ctx) {
+      // Preload the two most-used fonts so text renders in its final font straight away.
+      const fonts = Object.keys(ctx?.bundle || {}).filter((f) => /(syne-latin-600|jetbrains-mono-latin-400)-normal.*\.woff2$/.test(f));
+      const preload = fonts.map((f) => `<link rel="preload" href="${t.base.startsWith('/') ? t.base : './'}${f}" as="font" type="font/woff2" crossorigin />`).join('\n    ');
+      if (preload) html = html.replace('</title>', `</title>\n    ${preload}`);
       // Tauri sets its own (stricter, IPC-aware) CSP from tauri.conf.json.
       if (isTauri) return html;
       return html.replace('<meta charset="UTF-8" />', `<meta charset="UTF-8" />\n    <meta http-equiv="Content-Security-Policy" content="${CSP}" />`);
@@ -56,9 +63,17 @@ function securityPlugin(isTauri, t) {
           display: 'standalone',
           display_override: ['window-controls-overlay', 'standalone'],
           orientation: 'any',
-          background_color: '#0b0e17',
-          theme_color: '#0b0e17',
+          background_color: '#09090e',
+          theme_color: '#09090e',
           categories: ['security', 'productivity', 'utilities'],
+          // Installed app: open .kdbx/.kdb files from the operating system, reuse the open window.
+          file_handlers: [{ action: t.page, accept: { 'application/x-keepass2': ['.kdbx'], 'application/octet-stream': ['.kdbx', '.kdb'] } }],
+          launch_handler: { client_mode: ['focus-existing', 'auto'] },
+          shortcuts: [
+            { name: 'New vault', short_name: 'New', url: `${t.page}?action=new`, icons: [{ src: url('icon-192.png'), sizes: '192x192' }] },
+            { name: 'Open file', short_name: 'Open', url: `${t.page}?action=open`, icons: [{ src: url('icon-192.png'), sizes: '192x192' }] },
+            { name: 'Password generator', short_name: 'Generator', url: `${t.page}?action=generator`, icons: [{ src: url('icon-192.png'), sizes: '192x192' }] },
+          ],
           icons: [
             { src: url('icon.svg'), sizes: 'any', type: 'image/svg+xml', purpose: 'any' },
             { src: url('icon-512.png'), sizes: '512x512', type: 'image/png', purpose: 'any' },
@@ -129,6 +144,9 @@ export default defineConfig(({ mode }) => {
   return {
     base: t.base,
     plugins: [securityPlugin(mode === 'tauri', t)],
+    resolve: {
+      alias: { '@xmldom/xmldom': here('./src/shims/xmldom.js') },
+    },
     define: {
       __MX_SW__: JSON.stringify({ url: t.swUrl, scope: t.swScope }),
       __MX_SITE__: JSON.stringify(mode === 'site'),

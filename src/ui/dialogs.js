@@ -1,5 +1,3 @@
-import qrcode from 'qrcode-generator';
-import jsQR from 'jsqr';
 import { h, clear, icon, logo } from './dom.js';
 import {
   S, actions, VERSION, modal, closeModal, confirmBox, toast, copy, passwordInput, strengthMeter, put,
@@ -9,42 +7,75 @@ import {
   kdbxweb, getField, setField, changeMasterKey, generateKeyFile, getSecurity, setSecurity, recycleBin,
   openDatabase, makeCredentials, mergeDatabases, binaryBytes,
 } from '../core/vault.js';
-import { SETS, DEFAULT_PW_OPTS, DEFAULT_PHRASE_OPTS, generatePassword, generatePassphrase, poolEntropyBits, passphraseEntropyBits } from '../core/generator.js';
+import { SETS, DEFAULT_PW_OPTS, DEFAULT_PHRASE_OPTS, generatePassword, generatePassphrase, poolEntropyBits, passphraseEntropyBits, ensureWords, BUILTIN_PRESETS, generatePronounceable, generateHex, generateMac, generatePin } from '../core/generator.js';
+import * as device from '../platform/devicestore.js';
+import { AUTOLOCK_CHOICES, clampAutoLock, applyFontSize, humanSize, unlockedFiles, download as downloadBlob } from './common.js';
 import { auditVault } from '../core/health.js';
 import { parseOtp, toOtpUri, randomSecret } from '../core/otp.js';
 import { STANDARD_ICONS, GLYPHS } from '../core/icons.js';
 import { allTemplates, templatesGroup, ensureTemplatesGroup } from '../core/templates.js';
-import { isKdb, convertKdb } from '../core/kdb.js';
+import { isKdb, convertKdb } from '../core/kdb-detect.js';
 import * as storage from '../platform/storage.js';
 import * as recent from '../platform/recent.js';
 import * as offline from '../platform/offline.js';
 
 // ---------- password / passphrase generator ----------
-export function generatorModal(onUse) {
-  let mode = 'password';
+export async function generatorModal(onUse) {
+  let mode = 'password'; // password | passphrase | pronounceable | pin | hex | mac
+  let len = 16;
   const o = { ...DEFAULT_PW_OPTS };
   const p = { ...DEFAULT_PHRASE_OPTS };
+  let custom = [];
   try {
     const saved = JSON.parse(localStorage.getItem('mxpass.gen2') || '{}');
-    Object.assign(o, saved.o || {}); Object.assign(p, saved.p || {}); mode = saved.mode || mode;
+    Object.assign(o, saved.o || {}); Object.assign(p, saved.p || {}); mode = saved.mode || mode; len = saved.len || len;
+    custom = JSON.parse(localStorage.getItem('mxpass.presets') || '[]');
   } catch { /* ignore */ }
   const out = h('div', { class: 'gen-out mono' });
   const bits = h('span', { class: 'muted small' });
   const opts = h('div', { class: 'stack' });
+  const presetsBox = h('div', { class: 'preset-row' });
   let current = '';
-  const persist = () => { try { localStorage.setItem('mxpass.gen2', JSON.stringify({ o, p, mode })); } catch { /* ignore */ } };
+  const persist = () => { try { localStorage.setItem('mxpass.gen2', JSON.stringify({ o, p, mode, len })); } catch { /* ignore */ } };
   const regen = () => {
-    try { current = mode === 'password' ? generatePassword(o) : generatePassphrase(p); } catch (x) { current = ''; out.textContent = x.message; return; }
+    try {
+      current = mode === 'password' ? generatePassword(o) : mode === 'passphrase' ? generatePassphrase(p)
+        : mode === 'pronounceable' ? generatePronounceable(len) : mode === 'pin' ? generatePin(len) : mode === 'hex' ? generateHex(len) : generateMac();
+    } catch (x) {
+      current = '';
+      // The word list loads on demand; show the dialog straight away and fill in once it's ready.
+      if (mode === 'passphrase') { out.textContent = 'Loading word list…'; ensureWords().then(() => { if (mode === 'passphrase') regen(); }, () => { out.textContent = 'Word list unavailable'; }); }
+      else out.textContent = x.message;
+      return;
+    }
     out.textContent = current;
-    bits.textContent = `~${mode === 'password' ? poolEntropyBits(o) : passphraseEntropyBits(p)} bits of entropy`;
+    const b = mode === 'password' ? poolEntropyBits(o) : mode === 'passphrase' ? passphraseEntropyBits(p)
+      : mode === 'pin' ? Math.round(len * Math.log2(10)) : mode === 'hex' ? len * 4 : mode === 'mac' ? 46 : Math.round(len * 4.2);
+    bits.textContent = `~${b} bits of entropy`;
     persist();
   };
-  const tabs = h('div', { class: 'seg' });
-  const renderOpts = () => {
-    clear(tabs);
-    for (const [k, label] of [['password', 'Password'], ['passphrase', 'Passphrase']]) {
-      tabs.append(h('button', { class: `seg-btn ${mode === k ? 'on' : ''}`, onclick: () => { mode = k; renderOpts(); regen(); } }, label));
+  const applyPreset = (pr) => {
+    mode = pr.kind;
+    if (pr.o) Object.assign(o, { ...DEFAULT_PW_OPTS, ...pr.o });
+    if (pr.p) Object.assign(p, { ...DEFAULT_PHRASE_OPTS, ...pr.p });
+    if (pr.length) len = pr.length;
+    renderOpts(); regen();
+  };
+  const renderPresets = () => {
+    clear(presetsBox);
+    for (const pr of [...BUILTIN_PRESETS, ...custom]) {
+      presetsBox.append(h('button', { class: 'chip', title: pr.custom ? 'Your preset (right-click to delete)' : 'Preset', onclick: () => applyPreset(pr),
+        oncontextmenu: (e) => { if (!pr.custom) return; e.preventDefault(); custom = custom.filter((x) => x !== pr); localStorage.setItem('mxpass.presets', JSON.stringify(custom)); renderPresets(); toast(`Preset "${pr.name}" deleted`); } }, pr.name));
     }
+    presetsBox.append(h('button', { class: 'chip add', title: 'Save the current settings as a preset', onclick: async () => {
+      const name = await promptBoxLocal('Save preset', 'Preset name');
+      if (!name) return;
+      custom.push({ id: `c${Date.now()}`, name, kind: mode, o: { ...o }, p: { ...p }, length: len, custom: true });
+      localStorage.setItem('mxpass.presets', JSON.stringify(custom));
+      renderPresets();
+    } }, '+ Save preset'));
+  };
+  const renderOpts = () => {
     clear(opts);
     if (mode === 'password') {
       const lenLabel = h('span', null, `Length: ${o.length}`);
@@ -59,7 +90,7 @@ export function generatorModal(onUse) {
         h('div', { class: 'grid2' },
           h('label', { class: 'field' }, h('span', null, 'Also include'), h('input', { value: o.custom, placeholder: 'e.g. €£', oninput: (e) => { o.custom = e.target.value; regen(); } })),
           h('label', { class: 'field' }, h('span', null, 'Exclude characters'), h('input', { value: o.exclude, placeholder: 'e.g. %&', oninput: (e) => { o.exclude = e.target.value; regen(); } }))));
-    } else {
+    } else if (mode === 'passphrase') {
       const wl = h('span', null, `Words: ${p.words}`);
       put(opts,
         h('label', { class: 'field' }, wl,
@@ -71,18 +102,28 @@ export function generatorModal(onUse) {
               [['lower', 'lowercase'], ['title', 'Title Case'], ['upper', 'UPPERCASE']].map(([v, l]) => h('option', { value: v, selected: p.case === v }, l))))),
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: p.addNumber, onchange: (e) => { p.addNumber = e.target.checked; regen(); } }), 'Add a digit'),
         h('p', { class: 'muted small' }, 'Uses the EFF long wordlist (7,776 words).'));
+    } else if (mode !== 'mac') {
+      const max = mode === 'pin' ? 12 : mode === 'hex' ? 128 : 64;
+      const ll = h('span', null, `Length: ${len}`);
+      put(opts, h('label', { class: 'field' }, ll,
+        h('input', { type: 'range', min: 4, max, value: Math.min(len, max), oninput: (e) => { len = +e.target.value; ll.textContent = `Length: ${len}`; regen(); } })));
     }
   };
   modal('Generator', h('div', { class: 'stack' },
-    tabs, out,
+    presetsBox, out,
     h('div', { class: 'row between' }, bits,
       h('div', { class: 'row gap' },
         h('button', { class: 'btn small', onclick: regen }, icon('refresh', 15), 'New'),
         h('button', { class: 'btn small', onclick: () => copy(current, 'Password') }, icon('copy', 15), 'Copy'))),
     opts,
-    onUse ? h('div', { class: 'row end' }, h('button', { class: 'btn primary', onclick: () => { onUse(current); closeModal(); } }, 'Use this')) : null));
+    onUse ? h('div', { class: 'row end' }, h('button', { class: 'btn primary', onclick: () => { onUse(current); closeModal(); } }, 'Use this')) : null), { wide: true });
+  renderPresets();
   renderOpts();
   regen();
+}
+async function promptBoxLocal(title, label) {
+  const { promptBox } = await import('./common.js');
+  return promptBox(title, label);
 }
 
 // ---------- password health ----------
@@ -108,39 +149,65 @@ export function settingsModal() {
     h('input', { type: 'number', min, max, value: s[k], onchange: (e) => { s[k] = Math.max(min, Math.min(max, +e.target.value || 0)); storeSettings(); } }),
     h('small', { class: 'muted' }, hint));
   const chk = (k, label, after) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s[k], onchange: (e) => { s[k] = e.target.checked; storeSettings(); after?.(e.target.checked); } }), label);
+  const sel = (k, label, choices, after, hint) => h('label', { class: 'field' }, h('span', null, label),
+    h('select', { onchange: (e) => { s[k] = isNaN(+e.target.value) ? e.target.value : +e.target.value; storeSettings(); after?.(s[k]); } },
+      choices.map(([v, l]) => h('option', { value: v, selected: String(s[k]) === String(v) }, l))), hint ? h('small', { class: 'muted' }, hint) : null);
+  const storageBox = h('div', { class: 'stack' }, h('p', { class: 'muted small' }, 'Checking storage…'));
   modal('Settings', h('div', { class: 'stack' },
     h('h3', { class: 'sec-title' }, 'Appearance'),
-    h('label', { class: 'field' }, h('span', null, 'Theme'),
-      h('select', { onchange: (e) => { s.theme = e.target.value; storeSettings(); applyTheme(); } },
-        [['light', 'Off-white'], ['dark', 'Dark'], ['system', 'Match system']].map(([v, l]) => h('option', { value: v, selected: s.theme === v }, l)))),
+    h('div', { class: 'grid2' },
+      sel('theme', 'Theme', [['dark', 'Dark'], ['light', 'Off-white'], ['system', 'Match system']], () => applyTheme()),
+      sel('fontSize', 'Text size', [['small', 'Small'], ['normal', 'Normal'], ['large', 'Large']], () => applyFontSize())),
     chk('maskPasswords', 'Hide passwords by default', () => actions.rerender?.()),
     chk('showUsernames', 'Show usernames in the entry list', () => actions.rerender?.()),
+    chk('markdownNotes', 'Show notes as formatted text (Markdown)', () => actions.rerender?.()),
+    chk('tableView', 'Table view for the entry list', () => actions.rerender?.()),
+    chk('showSubgroups', 'Show entries from subgroups', () => actions.rerender?.()),
     h('h3', { class: 'sec-title' }, 'Security'),
-    num('autoLockMin', 'Auto-lock after inactivity (minutes)', 0, 240, '0 turns auto-lock off. Locking keeps unsaved changes encrypted in memory.'),
+    sel('autoLockMin', 'Lock automatically after', AUTOLOCK_CHOICES.map((m) => [m, m === 60 ? '1 hour of inactivity' : `${m} minutes of inactivity`]), (v) => { s.autoLockMin = clampAutoLock(v); storeSettings(); }, 'You can also pick this each time you unlock. Locking keeps unsaved changes encrypted in memory.'),
     num('clipboardSec', 'Clear clipboard after (seconds)', 0, 600, '0 keeps copied values in the clipboard.'),
     chk('lockOnHide', 'Lock when the window is minimized or hidden'),
     chk('stayUnlocked', 'Stay unlocked when the page is refreshed (until auto-lock)', (on) => actions.sessionSetting?.(on)),
-    h('small', { class: 'muted' }, 'Keeps the open vault sealed with AES-256 on this device, for this browser tab only. Your master password is never stored, and nothing is sent anywhere. Lock or Close ends it.'),
+    h('small', { class: 'muted' }, 'Keeps open vaults sealed with AES-256 on this device, for this browser tab only. Your master password is never stored, and nothing is sent anywhere. Lock or Close ends it.'),
+    h('h3', { class: 'sec-title' }, 'Files & this device'),
+    chk('autoSave', 'Auto-save changes (when the file can be saved in place or is on this device)'),
+    device.supported ? chk('cacheOpened', 'Keep an encrypted offline copy of opened files on this device') : null,
+    device.supported ? sel('backupsKeep', 'Local backups of each database', [[0, 'Off'], [5, 'Keep 5'], [10, 'Keep 10'], [20, 'Keep 20'], [50, 'Keep 50']], null, 'Encrypted copies saved on this device (at most one every 10 minutes). Restore them from Database settings.') : null,
+    device.supported ? chk('rememberKeyFiles', 'Remember key files on this device (less secure)', async (on) => { if (!on) { await device.forgetAllKeyFiles().catch(() => {}); toast('Remembered key files deleted'); } }) : null,
+    recent.supported ? chk('rememberRecent', 'Remember recently opened files (file locations only)', (on) => recent.setEnabled(on)) : null,
     offline.state.supported ? [
-      h('h3', { class: 'sec-title' }, 'Offline'),
+      h('h3', { class: 'sec-title' }, 'Offline app'),
       h('p', { class: 'muted small' }, offline.state.ready
-        ? 'MXPass is stored on this device and opens without internet. Your vault files stay wherever you keep them. Nothing is uploaded.'
+        ? 'MXPass is stored on this device and opens without internet. Nothing is uploaded.'
         : 'Getting MXPass ready to work offline…'),
       h('div', { class: 'row gap wrap' },
         offline.state.persisted
-          ? h('span', { class: 'pill ok' }, icon('check', 13), 'Offline copy kept permanently')
+          ? h('span', { class: 'pill ok' }, icon('check', 13), 'Kept permanently')
           : h('button', { class: 'btn small', onclick: async (e) => {
             const ok = await offline.requestPersist();
-            toast(ok ? 'Offline copy will be kept' : 'Your browser decides when to keep it. Installing MXPass as an app helps', ok ? 'ok' : 'warn');
-            if (ok) e.target.replaceWith(h('span', { class: 'pill ok' }, icon('check', 13), 'Offline copy kept permanently'));
-          } }, 'Keep offline copy permanently'),
+            toast(ok ? 'MXPass and your on-device vaults will be kept' : 'Your browser decides when to keep it. Installing MXPass as an app helps', ok ? 'ok' : 'warn');
+            if (ok) e.target.replaceWith(h('span', { class: 'pill ok' }, icon('check', 13), 'Kept permanently'));
+          } }, 'Keep permanently'),
         offline.state.canInstall ? h('button', { class: 'btn small', onclick: () => offline.install() }, icon('download', 14), 'Install as app') : null,
         offline.state.installed ? h('span', { class: 'pill ok' }, icon('check', 13), 'Installed') : null),
     ] : null,
-    h('h3', { class: 'sec-title' }, 'Files'),
-    chk('autoSave', 'Auto-save changes to the file (when it can be saved in place)'),
-    recent.supported ? chk('rememberRecent', 'Remember recently opened databases (file locations only)', (on) => recent.setEnabled(on)) : null,
-    h('p', { class: 'muted small' }, `Storage: ${storage.backend === 'native' ? 'desktop app (saves directly to disk)' : storage.backend === 'fsa' ? 'saves directly to your file' : 'downloads a new encrypted copy on each save'}`)));
+    device.supported ? [h('h3', { class: 'sec-title' }, 'Storage on this device'), storageBox] : null), { wide: true });
+  if (device.supported) {
+    device.usage().then((u) => {
+      clear(storageBox);
+      const quota = u.quota ? ` of ${humanSize(u.quota)} available` : '';
+      put(storageBox,
+        h('p', { class: 'small' }, `${u.vaults} vault${u.vaults === 1 ? '' : 's'} on this device, ${u.copies} offline cop${u.copies === 1 ? 'y' : 'ies'}, ${u.backups} backup${u.backups === 1 ? '' : 's'} · ${humanSize(u.bytes)} used${quota}.`),
+        h('p', { class: 'muted small' }, 'Everything is encrypted with your master keys and stays in this browser on this device.'),
+        h('div', { class: 'row gap wrap' },
+          h('button', { class: 'btn small danger', onclick: async () => {
+            if (!(await confirmBox('Delete everything on this device?', 'All vaults stored on this device, offline copies, backups and remembered key files will be permanently deleted. Files saved elsewhere are not affected. Download copies first if you need them.', 'Delete everything', true))) return;
+            await device.wipeAll();
+            toast('MXPass data on this device deleted', 'ok');
+            closeModal();
+          } }, 'Delete all MXPass data on this device')));
+    }).catch(() => { clear(storageBox); put(storageBox, h('p', { class: 'muted small' }, 'Storage information is not available.')); });
+  }
 }
 
 // ---------- about ----------
@@ -258,6 +325,7 @@ export function dbSettingsModal() {
     h('div', { class: 'grid2' },
       h('label', { class: 'field' }, h('span', null, 'Max versions per entry'), h('input', { type: 'number', min: -1, value: st.historyMaxItems, onchange: (e) => (st.historyMaxItems = +e.target.value) }), h('small', { class: 'muted' }, '-1 = unlimited')),
       h('label', { class: 'field' }, h('span', null, 'Max history size (MiB)'), h('input', { type: 'number', min: 0, step: 0.5, value: st.historyMaxSizeMiB, onchange: (e) => (st.historyMaxSizeMiB = +e.target.value) }))),
+    device.supported ? [h('h3', { class: 'sec-title' }, 'Local backups'), backupsBox()] : null,
     h('h3', { class: 'sec-title' }, 'Security'),
     h('p', { class: 'muted small' }, `File format: KDBX ${sec.version}${sec.version.startsWith('3') ? ' (saved as KDBX 4 when you change security settings)' : ''}`),
     h('div', { class: 'grid2' },
@@ -316,7 +384,8 @@ export function iconPicker(item, onPick) {
 }
 
 // ---------- QR helpers ----------
-function qrSvg(text, size = 220) {
+async function qrSvg(text, size = 220) {
+  const qrcode = (await import('qrcode-generator')).default;
   const qr = qrcode(0, 'M');
   qr.addData(text);
   qr.make();
@@ -340,6 +409,7 @@ function qrSvg(text, size = 220) {
 }
 
 async function decodeQrBlob(blob) {
+  const jsQR = (await import('jsqr')).default;
   const bmp = await createImageBitmap(blob);
   const scale = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
   const c = document.createElement('canvas');
@@ -351,9 +421,10 @@ async function decodeQrBlob(blob) {
   return jsQR(img.data, img.width, img.height, { inversionAttempts: 'attemptBoth' })?.data || null;
 }
 
-export function showQrModal(uri, title = 'Scan with your phone') {
+export async function showQrModal(uri, title = 'Scan with your phone') {
+  const svg = await qrSvg(uri);
   modal(title, h('div', { class: 'stack center' },
-    h('div', { class: 'qr-box' }, qrSvg(uri)),
+    h('div', { class: 'qr-box' }, svg),
     h('p', { class: 'muted small' }, 'This QR code contains the 2FA secret. Only show it to a device you trust.')));
 }
 
@@ -566,9 +637,106 @@ export function searchOptionsModal(onChange) {
   const chk = (k, label) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s[k], onchange: (e) => { s[k] = e.target.checked; storeSettings(); onChange(); } }), label);
   modal('Search options', h('div', { class: 'stack' },
     h('h3', { class: 'sec-title' }, 'Search in'),
-    h('div', { class: 'checks' }, chk('title', 'Title'), chk('username', 'Username'), chk('url', 'URL'), chk('notes', 'Notes'), chk('custom', 'Custom fields'), chk('tags', 'Tags')),
+    h('div', { class: 'checks' }, chk('title', 'Title'), chk('username', 'Username'), chk('url', 'URL'), chk('notes', 'Notes'), chk('custom', 'Custom fields'), chk('tags', 'Tags'), chk('password', 'Passwords'), chk('history', 'Older versions (history)')),
     h('h3', { class: 'sec-title' }, 'Options'),
     h('div', { class: 'checks col' }, chk('caseSensitive', 'Case sensitive'), chk('regex', 'Regular expression'), chk('currentGroup', 'Only in the selected group'), chk('includeBin', 'Include recycle bin and templates'))));
 }
 
 export { binaryBytes };
+
+// ---------- local backups (Database settings) ----------
+function backupsBox() {
+  const box = h('div', { class: 'stack' }, h('p', { class: 'muted small' }, 'Loading…'));
+  const key = S.db.getDefaultGroup().uuid.id;
+  const render = async () => {
+    const list = await device.listBackups(key).catch(() => []);
+    clear(box);
+    if (!list.length) return put(box, h('p', { class: 'muted small' }, S.settings.backupsKeep ? 'No backups yet. One is kept (encrypted) when you save, at most every 10 minutes.' : 'Local backups are turned off in Settings.'));
+    put(box, h('p', { class: 'muted small' }, 'Encrypted with this database\'s master key at the time of the backup. Kept only on this device.'),
+      list.map((b) => h('div', { class: 'att-row' }, icon('history', 14), h('span', { class: 'grow' }, `${fmtDate(new Date(b.at), true)}`), h('span', { class: 'muted small' }, humanSize(b.size || 0)),
+        h('button', { type: 'button', class: 'btn small', title: 'Download this backup', onclick: async () => { const r = await device.getBackup(b.id); if (r) downloadBlob(`${b.name.replace(/\.kdbx$/i, '')}-backup-${new Date(b.at).toISOString().slice(0, 16).replace(/[:T]/g, '-')}.kdbx`, r.data); } }, 'Download'),
+        h('button', { type: 'button', class: 'btn small', title: 'Keep this backup as a separate vault on this device', onclick: async () => {
+          const r = await device.getBackup(b.id);
+          if (!r) return;
+          const id = device.newDeviceId();
+          await device.putFile({ id, name: `${b.name.replace(/\.kdbx$/i, '')} (backup ${fmtDate(new Date(b.at))}).kdbx`, data: r.data, origin: 'device' });
+          toast('Backup restored as a separate vault. Find it under "Your vaults"', 'ok');
+        } }, 'Restore copy'),
+        h('button', { type: 'button', class: 'icon-btn small', title: 'Delete backup', onclick: async () => { await device.deleteBackup(b.id); render(); } }, icon('trash', 14)))));
+  };
+  render();
+  return box;
+}
+
+// ---------- attachment preview ----------
+export function attachmentPreview(name, bytes) {
+  const isImg = /\.(png|jpe?g|gif|webp|bmp|ico|avif)$/i.test(name);
+  let url = null;
+  let body;
+  if (isImg) {
+    const mime = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', ico: 'image/x-icon', avif: 'image/avif' }[name.split('.').pop().toLowerCase()];
+    url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+    body = h('div', { class: 'preview-img' }, h('img', { src: url, alt: name }));
+  } else {
+    const text = new TextDecoder().decode(bytes.subarray(0, 200 * 1024));
+    body = h('pre', { class: 'preview-text' }, text + (bytes.length > 200 * 1024 ? '\n… (preview limited to 200 KB)' : ''));
+  }
+  modal(name, h('div', { class: 'stack' }, body,
+    h('div', { class: 'row end' }, h('button', { class: 'btn small', onclick: () => storage.saveAs(name, bytes, 'any') }, icon('download', 14), 'Save to disk'))),
+  { wide: true, onClose: () => url && URL.revokeObjectURL(url) });
+}
+
+// ---------- export ----------
+export function exportModal(f = S.file) {
+  if (!f?.db) return;
+  let ok = false;
+  const base = f.name.replace(/\.kdbx$/i, '');
+  const btns = [];
+  const go = async (kind) => {
+    if (kind !== 'kdbx' && !ok) return toast('Tick the box first: these formats are not encrypted', 'warn');
+    const io = await import('../core/io.js');
+    if (kind === 'kdbx') return actions.downloadCopy(f);
+    if (kind === 'xml') downloadBlob(`${base}.xml`, new TextEncoder().encode(await io.exportXml(f.db)), 'application/xml');
+    if (kind === 'csv') downloadBlob(`${base}.csv`, new TextEncoder().encode(io.exportCsv(f.db)), 'text/csv');
+    if (kind === 'html') downloadBlob(`${base}-printable.html`, new TextEncoder().encode(io.exportHtml(f.db, base)), 'text/html');
+    toast('Exported. Delete the file when you no longer need it', 'warn');
+  };
+  const b = (kind, label, desc) => { const el = h('button', { class: 'export-opt', onclick: () => go(kind) }, h('strong', null, label), h('span', { class: 'muted small' }, desc)); btns.push(el); return el; };
+  modal(`Export ${f.name}`, h('div', { class: 'stack' },
+    b('kdbx', 'Encrypted .kdbx copy', 'Safe: opens in KeePass, KeePassXC, KeePassDX and MXPass.'),
+    h('div', { class: 'note' }, h('label', { class: 'check' }, h('input', { type: 'checkbox', onchange: (e) => (ok = e.target.checked) }), 'I understand the formats below are NOT encrypted: anyone who gets the file can read every password.')),
+    b('xml', 'KeePass XML', 'Full detail (groups, history, attachments) for moving to another app.'),
+    b('csv', 'CSV spreadsheet', 'Title, username, password, URL, notes, 2FA and tags.'),
+    b('html', 'Printable page', 'A table you can print as a paper backup.')));
+}
+
+// ---------- import into an open vault ----------
+export async function importIntoFlow(f = S.file) {
+  if (!f?.db || f.readOnly) return;
+  const file = await storage.openAnyFile('.csv,.xml');
+  if (!file) return;
+  const io = await import('../core/io.js');
+  let pv;
+  try { pv = io.previewImport(file.name, file.data); } catch (e) { return toast(e.message, 'error'); }
+  if (!(await confirmBox(`Import ${file.name}?`, `${pv.count} entries will be added to ${f.name} in a new group. Delete the export file afterwards: it isn't encrypted.`, 'Import'))) return;
+  try {
+    const n = await io.importInto(f.db, file.name, file.data);
+    actions.markDirty(f);
+    actions.rerender();
+    toast(`Imported ${n} entries`, 'ok');
+  } catch (e) { toast(`Import failed: ${e.message}`, 'error'); }
+}
+
+// ---------- keyboard shortcuts ----------
+export function shortcutsModal() {
+  const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
+  const rows = [
+    [`${mod}+O`, 'Open a file'], [`${mod}+N`, 'New entry'], [`${mod}+S`, 'Save'], [`${mod}+Shift+S`, 'Save all open vaults'],
+    [`${mod}+F`, 'Search'], [`${mod}+L`, 'Lock all'], [`${mod}+G`, 'Password generator'],
+    ['↑ / ↓', 'Previous / next entry'], ['Enter', 'Edit the selected entry'],
+    [`${mod}+C`, 'Copy password'], [`${mod}+B`, 'Copy username'], [`${mod}+U`, 'Open website (or copy URL)'],
+    [`${mod}+D`, 'Duplicate entry'], ['Delete', 'Move entry to the recycle bin'], ['Double-click', 'Copy password'],
+    ['Drag', 'Move entries and groups, also between open vaults'], ['Right-click a tag', 'Rename or remove it everywhere'], ['?', 'This list'], ['Esc', 'Close dialog'],
+  ];
+  modal('Keyboard shortcuts', h('table', { class: 'kbd-table' }, h('tbody', null, rows.map(([k, d]) => h('tr', null, h('td', null, h('span', { class: 'kbd' }, k)), h('td', null, d))))));
+}

@@ -1,6 +1,6 @@
 {
   "name": "mxpass",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "MXPass: private, offline KeePass-compatible password manager",
   "main": "electron/main.cjs",
   "scripts": {
@@ -19,6 +19,9 @@
   "author": "Markmix Digital",
   "license": "MIT",
   "dependencies": {
+    "@fontsource/instrument-serif": "^5.3.0",
+    "@fontsource/jetbrains-mono": "^5.3.0",
+    "@fontsource/syne": "^5.3.0",
     "aes-js": "^3.1.2",
     "diceware-wordlist-en-eff": "^1.0.1",
     "hash-wasm": "^4.13.0",

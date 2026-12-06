@@ -52,7 +52,7 @@ function createWindow() {
     minWidth: 420,
     minHeight: 560,
     title: 'MXPass',
-    backgroundColor: '#0b0e17',
+    backgroundColor: '#09090e',
     autoHideMenuBar: true,
     icon: path.join(__dirname, 'icon.png'),
     show: false,
@@ -152,7 +152,21 @@ ipcMain.handle('mx:open', async (event) => {
   const data = await fs.readFile(file);
   allowedPaths.add(file);
   pushRecent(file);
-  return { name: path.basename(file), path: file, handle: file, data: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) };
+  const st = await fs.stat(file);
+  return { name: path.basename(file), path: file, handle: file, mtime: st.mtimeMs, data: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) };
+});
+
+// Modification time / contents of a file the user already picked (to detect and merge outside changes).
+ipcMain.handle('mx:stat', async (event, file) => {
+  if (!fromTrustedFrame(event)) throw new Error('blocked');
+  if (typeof file !== 'string' || !allowedPaths.has(file)) throw new Error('Not allowed');
+  return (await fs.stat(file)).mtimeMs;
+});
+ipcMain.handle('mx:read', async (event, file) => {
+  if (!fromTrustedFrame(event)) throw new Error('blocked');
+  if (typeof file !== 'string' || !allowedPaths.has(file)) throw new Error('Not allowed');
+  const data = await fs.readFile(file);
+  return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
 });
 
 ipcMain.handle('mx:save', async (event, file, data) => {
@@ -188,7 +202,8 @@ ipcMain.handle('mx:openRecent', async (event, file) => {
   const data = await fs.readFile(file);
   allowedPaths.add(file);
   pushRecent(file);
-  return { name: path.basename(file), path: file, handle: file, data: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) };
+  const st = await fs.stat(file);
+  return { name: path.basename(file), path: file, handle: file, mtime: st.mtimeMs, data: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) };
 });
 ipcMain.handle('mx:recentRemove', (event, file) => {
   if (!fromTrustedFrame(event)) throw new Error('blocked');
