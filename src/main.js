@@ -6,10 +6,9 @@ import {
   clearClipboard, applyTheme, themeToggle, escapeTop, topModal, newFileRec, unlockedFiles, setActiveFile,
   AUTOLOCK_CHOICES, clampAutoLock, storeSettings, applyFontSize, fmtDate, humanSize, overlayRoot,
 } from './ui/common.js';
-import { renderVault, stopTimers } from './ui/vault.js';
-import { createDatabase, openDatabase, saveDatabase, makeCredentials, generateKeyFile, KDF_PRESETS, kdbxweb, getField } from './core/vault.js';
+import { KDF_PRESETS } from './core/kdf.js';
 import { isKdb, convertKdb, sniffFile } from './core/kdb-detect.js';
-import { strength } from './core/health.js';
+import { strength } from './core/strength.js';
 import { generatePassphrase, ensureWords } from './core/generator.js';
 import * as storage from './platform/storage.js';
 import * as recent from './platform/recent.js';
@@ -17,6 +16,32 @@ import * as offline from './platform/offline.js';
 import * as session from './platform/session.js';
 import * as device from './platform/devicestore.js';
 import * as cloud from './platform/cloud.js';
+
+// ---------- fast start ----------
+// The start and unlock screens need almost no code. The KeePass engine (kdbxweb + Argon2) and the
+// vault screens are loaded separately: in idle time right after the first paint (from the offline
+// cache on repeat visits), and anything that needs them awaits ready() first.
+let E = null; // core/vault.js
+let V = null; // ui/vault.js
+let ready$ = null;
+function ready() {
+  return (ready$ ||= Promise.all([import('./core/vault.js'), import('./ui/vault.js')])
+    .then(([e, v]) => { E = e; V = v; })
+    .catch((err) => { ready$ = null; throw err; }));
+}
+// Start loading right after the first frame is on screen (doesn't delay it, and it's ready before a click).
+const warmUp = () => requestAnimationFrame(() => setTimeout(() => ready().catch(() => {}), 0));
+const openDatabase = async (...a) => (await ready(), E.openDatabase(...a));
+const saveDatabase = async (...a) => (await ready(), E.saveDatabase(...a));
+const generateKeyFile = async (...a) => (await ready(), E.generateKeyFile(...a));
+const makeCredentials = (...a) => E.makeCredentials(...a); // callers await ready() first
+const createDatabase = (...a) => E.createDatabase(...a); // callers await ready() first
+const getField = (...a) => E.getField(...a);
+const stopTimers = () => V?.stopTimers();
+function renderVault(el) {
+  if (V) return V.renderVault(el);
+  return ready().then(() => V.renderVault(el), (e) => toast(`Couldn't load MXPass: ${e.message}`, 'error'));
+}
 
 const app = document.getElementById('app');
 cloud.lockdownIfDisabled(); // cloud storage off → no frames, so nothing on this page can reach the network
@@ -64,6 +89,13 @@ channel?.addEventListener('message', ({ data }) => {
 const announce = (t, key) => channel?.postMessage({ t, key, tab: TAB });
 
 // ---------- open screen ----------
+/** Top row of the start and unlock screens: "All tools" (on lordbismark.me) and the theme switch. */
+function welcomeBar() {
+  return h('div', { class: 'welcome-bar' },
+    SITE ? h('a', { class: 'back-link', href: '/tools' }, icon('back', 16), 'All tools') : h('span'),
+    h('div', { class: 'welcome-top' }, themeToggle()));
+}
+
 async function renderWelcome() {
   S.screen = 'welcome';
   document.title = 'MXPass';
@@ -71,8 +103,7 @@ async function renderWelcome() {
   const haveOpen = S.files.length > 0;
   clear(app).appendChild(
     h('main', { class: 'welcome' },
-      h('div', { class: 'welcome-top' }, themeToggle()),
-      SITE ? h('a', { class: 'back-link', href: '/tools' }, '← All tools') : null,
+      welcomeBar(),
       h('div', { class: 'welcome-card' },
         logo(72),
         h('h1', null, 'MX', h('em', null, 'Pass')),
@@ -242,6 +273,7 @@ function autoLockSelect() {
 }
 
 async function renderUnlock({ name, data, handle, mtime = null, lockedFile = null }) {
+  ready().catch(() => {}); // load the engine while the password is typed
   S.screen = 'locked';
   const fromLock = !!lockedFile;
   const legacy = !fromLock && isKdb(data);
@@ -267,7 +299,7 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
     try {
       const db = legacy
         ? await convertKdb(data, pwEl.value, keyFile, name.replace(/\.kdb$/i, ''))
-        : await openDatabase(data, makeCredentials(pwEl.value, keyFile));
+        : await ready().then(() => openDatabase(data, makeCredentials(pwEl.value, keyFile)));
       pwEl.value = '';
       if (keyFile && rememberKey && S.settings.rememberKeyFiles) device.rememberKeyFile(key, keyName, keyFile).catch(() => {});
       S.lastActivity = Date.now();
@@ -303,7 +335,7 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
   };
   clear(app).appendChild(
     h('main', { class: 'welcome' },
-      h('div', { class: 'welcome-top' }, themeToggle()),
+      welcomeBar(),
       h('form', { class: 'welcome-card unlock', onsubmit: submit },
         logo(56),
         h('h1', { class: 'small-h' }, fromLock ? 'Vault ' : 'Unlock ', h('em', null, fromLock ? 'locked' : 'database')),
@@ -368,6 +400,7 @@ function createFlow({ name: initialName = 'My Vault', importFile = null } = {}) 
         if (!kh) return (err.textContent = 'Key file was not saved, so the vault was not created.');
       }
       if (keyMode === 'existing' && !keyFile) return (err.textContent = 'Choose a key file first.');
+      await ready();
       const db = createDatabase(name.trim() || 'My Vault', makeCredentials(pw, keyMode === 'none' ? null : keyFile), preset, { defaultGroups: !importFile });
       let imported = 0;
       if (importFile) {
@@ -559,6 +592,7 @@ async function tryRestore() {
   if (!sessionEnabled()) { session.purgeExpired(); return false; }
   const saved = await session.restore().catch(() => null);
   if (!saved?.length) return false;
+  await ready();
   clear(app).appendChild(h('main', { class: 'welcome' }, h('div', { class: 'welcome-card' }, logo(56), h('p', { class: 'muted' }, 'Reopening your vaults…'))));
   try {
     let active = null;
@@ -572,7 +606,7 @@ async function tryRestore() {
     try { sel = JSON.parse(sessionStorage.getItem('mxpass.sel') || 'null'); } catch { /* ignore */ }
     if (sel?.f) setActiveFile(S.files.find((f) => f.key === sel.f) || S.file);
     const db = S.db;
-    S.group = (sel?.g && db.getGroup(new kdbxweb.KdbxUuid(sel.g))) || db.getDefaultGroup();
+    S.group = (sel?.g && db.getGroup(new E.kdbxweb.KdbxUuid(sel.g))) || db.getDefaultGroup();
     S.entry = sel?.e ? [...db.getDefaultGroup().allEntries()].find((e) => e.uuid.id === sel.e) || null : null;
     Object.assign(S, { filter: null, search: '', editing: false, lastActivity: Date.now() });
     renderVault(app);
@@ -603,16 +637,18 @@ function markDirty(f = S.file) {
 }
 
 /** The file changed on disk / in another tab since we opened it: merge, overwrite or cancel. */
-function askConflict(f) {
+function askConflict(f, canMerge = true) {
   return new Promise((resolve) => {
     let close;
     const done = (v) => { close(); resolve(v); };
     close = modal('File changed elsewhere', h('div', { class: 'stack' },
-      h('p', { class: 'muted' }, `${f.name} was changed by another app, device or tab since you opened it. Merging keeps both sets of changes (the newest version of each entry wins).`),
+      h('p', { class: 'muted' }, canMerge
+        ? `${f.name} was changed by another app, device or tab since you opened it. Merging keeps both sets of changes (the newest version of each entry wins).`
+        : `${f.name} was changed elsewhere, and that version can't be opened with your current master key (it may have been changed there), so the two can't be merged. Overwrite it with your version, or cancel and use "Save as" to keep both.`),
       h('div', { class: 'row end wrap' },
         h('button', { class: 'btn', onclick: () => done('cancel') }, 'Cancel'),
-        h('button', { class: 'btn danger', onclick: () => done('overwrite') }, 'Overwrite'),
-        h('button', { class: 'btn primary', onclick: () => done('merge') }, 'Merge & save'))), { onClose: () => resolve('cancel') });
+        h('button', { class: `btn ${canMerge ? 'danger' : 'primary'}`, onclick: () => done('overwrite') }, 'Overwrite'),
+        canMerge ? h('button', { class: 'btn primary', onclick: () => done('merge') }, 'Merge & save') : null)), { onClose: () => resolve('cancel') });
   });
 }
 
@@ -631,7 +667,8 @@ async function saveNow(as, quiet, f) {
   if (!f?.db) return false;
   if (f.readOnly && !as) { toast('Opened read-only. Use "Save a copy as…" instead', 'warn'); return false; }
   try {
-    if (!as && f.handle && !f.handle.download && f.mtime) {
+    // Cloud files are checked by the upload itself (see uploadToCloud), local files here.
+    if (!as && f.handle && !f.handle.download && f.mtime && !storage.isCloud(f.handle)) {
       const cur = await storage.currentMtime(f.handle);
       if (cur && Math.abs(cur - f.mtime) > 1) {
         const choice = await askConflict(f);
@@ -647,13 +684,15 @@ async function saveNow(as, quiet, f) {
         }
       }
     }
-    const blob = await saveDatabase(f.db);
+    let blob = await saveDatabase(f.db);
     let handle;
     if (as || !f.handle) handle = await storage.saveAs(f.name || 'vault.kdbx', blob, 'kdbx');
     else if (storage.isCloud(f.handle)) {
       try {
-        const r = await cloud.write(f.handle, blob);
+        const r = await uploadToCloud(f, blob, quiet);
+        if (!r) return false;
         handle = r.handle;
+        blob = r.blob;
         f.pendingUpload = false;
         if (S.settings.cacheOpened && device.supported) device.putFile({ id: device.cacheIdFor(f.key), name: f.name, data: blob, origin: 'cache', remoteMtime: r.mtime }).catch(() => {});
         f.mtime = r.mtime;
@@ -698,6 +737,49 @@ async function saveNow(as, quiet, f) {
   }
 }
 let cloudOfflineWarned = false;
+
+/**
+ * Upload a vault to its cloud file without fuss. The upload only replaces the revision we last saw;
+ * if someone changed the file elsewhere in the meantime (another device, another app), we download
+ * their version, merge it into ours automatically (KeePass merge: newest version of each entry wins,
+ * history is kept, nothing is lost) and upload the result. Brief network errors are retried in the
+ * connector. If the sign-in expired and the user just clicked Save, the sign-in window opens straight away.
+ * Resolves with { handle, mtime, blob } or null (cancelled); throws on errors (caller keeps a local copy).
+ */
+async function uploadToCloud(f, blob, quiet) {
+  let mergedFrom = 0;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      const r = await cloud.write(f.handle, blob);
+      if (mergedFrom) toast(`Merged changes made on another device and saved to ${cloud.providerName(f.handle.cloud)}`, 'ok');
+      return { ...r, blob };
+    } catch (e) {
+      if (e.code === 'conflict') {
+        const remote = await cloud.read(f.handle);
+        const other = await openDatabase(remote.data, f.db.credentials).catch(() => null);
+        if (other && other.getDefaultGroup().uuid.equals(f.db.getDefaultGroup().uuid)) {
+          f.db.merge(other);
+          f.handle = { ...f.handle, rev: remote.handle.rev };
+          blob = await saveDatabase(f.db);
+          mergedFrom++;
+          actions.rerender?.();
+          continue;
+        }
+        // Can't merge (master key changed elsewhere, or a different database): ask once.
+        const choice = await askConflict(f, false);
+        if (choice !== 'overwrite') return null;
+        return { ...(await cloud.write(f.handle, blob, { force: true })), blob };
+      }
+      if (e.code === 'auth' && attempt === 0 && !quiet && navigator.userActivation?.isActive) {
+        const { connectFlow } = await import('./ui/cloudui.js');
+        await connectFlow(f.handle.cloud).catch(() => { throw e; });
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw new Error('The file keeps changing elsewhere. Try saving again in a moment.');
+}
 /** Cloud sign-in expired: offer a one-click reconnect (needs a click to open the sign-in window). */
 function cloudReconnectToast(f, message) {
   document.querySelector('.cloud-reconnect')?.remove();
@@ -811,6 +893,18 @@ window.addEventListener('keydown', (e) => {
   }
   actions.keyCommand?.(e);
 });
+// Switching apps / closing the tab: write pending auto-saves now instead of waiting for the timer
+// (phones often freeze background tabs, which would leave the change unsaved).
+function flushAutoSaves() {
+  for (const [f, t] of autoSaveTimers) {
+    clearTimeout(t);
+    autoSaveTimers.delete(f);
+    if (f.db && f.dirty && canAutoSave(f)) save(false, true, f);
+  }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushAutoSaves(); });
+window.addEventListener('pagehide', flushAutoSaves);
+
 // Phones: the system Back button/gesture closes an open entry and returns to the list.
 window.addEventListener('popstate', () => actions.mobileBack?.());
 window.addEventListener('beforeunload', (e) => {
@@ -866,6 +960,7 @@ async function openShared() {
 
 tryRestore().then(async (ok) => {
   if (!ok) await renderWelcome();
+  warmUp();
   if (startAction === 'shared') await openShared().catch((e) => toast(`Couldn't open the shared file: ${e.message}`, 'error'));
   else if (startAction === 'new') createFlow();
   else if (startAction === 'open') openFlow();

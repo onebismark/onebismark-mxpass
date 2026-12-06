@@ -1,9 +1,9 @@
 // Shared UI state + widgets.
 import { h, clear, icon } from './dom.js';
-import { strength } from '../core/health.js';
+import { strength } from '../core/strength.js';
 import { glyphFor } from '../core/icons.js';
 
-export const VERSION = '1.4.0';
+export const VERSION = '1.5.0';
 
 // ---------- settings (non-secret, stored locally) ----------
 export const DEFAULT_SETTINGS = {

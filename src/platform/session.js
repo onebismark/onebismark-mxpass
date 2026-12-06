@@ -8,7 +8,8 @@
 //  - It's tied to this browser tab (sessionStorage id) and expires when the vault would have
 //    auto-locked. Lock, Close, auto-lock or closing the tab end it; expired leftovers are deleted.
 // Everything stays on this device. Nothing is sent anywhere.
-import { kdbxweb, ProtectedValue, getSecurity, setSecurity } from '../core/vault.js';
+// The KeePass engine is loaded on demand (it's already loaded whenever there's a vault to store).
+const engine = () => import('../core/vault.js');
 
 const DB_NAME = 'mxpass-session';
 const STORE = 'kv';
@@ -58,6 +59,7 @@ export function expiryFrom(lastActivity, autoLockMin) {
 
 /** Save the open vaults so a refresh of this tab can reopen them. files: [{ db, meta }] */
 export async function store({ files, expiresAt }) {
+  const { getSecurity } = await engine();
   if (!supported) return;
   let id = tabId();
   if (!id) {
@@ -113,6 +115,7 @@ export async function restore() {
   const key = await sealingKey(false);
   if (!key) { await clear(); return null; }
   try {
+    const { kdbxweb, ProtectedValue, setSecurity } = await engine();
     const { parts } = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: rec.iv }, key, rec.sealed)));
     const out = [];
     for (let i = 0; i < parts.length; i++) {

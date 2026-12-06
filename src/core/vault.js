@@ -28,10 +28,9 @@ export { kdbxweb };
 export const ProtectedValue = kdbxweb.ProtectedValue;
 
 /** Key-derivation presets. Argon2id is the current recommendation (RFC 9106). */
-export const KDF_PRESETS = {
-  standard: { label: 'Standard (Argon2id, 64 MiB)', memory: 64 * 1024 * 1024, iterations: 4, parallelism: 2 },
-  strong: { label: 'Strong (Argon2id, 256 MiB, slower unlock)', memory: 256 * 1024 * 1024, iterations: 5, parallelism: 2 },
-};
+import { KDF_PRESETS } from './kdf.js';
+
+export { KDF_PRESETS };
 
 export function makeCredentials(password, keyFileBytes) {
   const pv = password ? ProtectedValue.fromString(password) : null;

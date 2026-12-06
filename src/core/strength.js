@@ -1,0 +1,49 @@
+// Password strength estimate. Kept free of the KeePass engine so the start/unlock screens stay light.
+const COMMON = new Set(`123456 123456789 12345678 password qwerty 123123 111111 abc123 1234567 password1 12345 1234567890
+000000 iloveyou 1q2w3e4r qwertyuiop 123321 monkey dragon 654321 666666 123qwe 7777777 1qaz2wsx 121212 qwe123 football
+baseball welcome login admin princess solo master sunshine shadow letmein trustno1 superman batman passw0rd starwars
+hello freedom whatever qazwsx michael charlie donald jordan hunter ashley bailey access flower mustang 696969 zaq12wsx
+password123 admin123 root toor changeme secret default guest test test123 pass1234 asdfgh asdfghjkl zxcvbnm`.split(/\s+/));
+
+const SEQS = ['abcdefghijklmnopqrstuvwxyz', '01234567890', 'qwertyuiopasdfghjklzxcvbnm'];
+
+function hasSequence(pw, min = 4) {
+  const s = pw.toLowerCase();
+  for (const seq of SEQS) {
+    const rev = [...seq].reverse().join('');
+    for (let i = 0; i + min <= s.length; i++) {
+      const chunk = s.slice(i, i + min);
+      if (seq.includes(chunk) || rev.includes(chunk)) return true;
+    }
+  }
+  return false;
+}
+
+/** Returns { bits, score 0-4, label, issues[] } */
+export function strength(pw) {
+  if (!pw) return { bits: 0, score: 0, label: 'Empty', issues: ['No password set'] };
+  const issues = [];
+  let pool = 0;
+  if (/[a-z]/.test(pw)) pool += 26;
+  if (/[A-Z]/.test(pw)) pool += 26;
+  if (/[0-9]/.test(pw)) pool += 10;
+  if (/[^A-Za-z0-9]/.test(pw)) pool += 33;
+  const unique = new Set(pw).size;
+  let bits = Math.log2(Math.max(pool, 2)) * pw.length;
+  // penalise low character variety and repetition
+  bits *= Math.min(1, 0.4 + unique / pw.length);
+  const base = pw.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/\d+$/, '');
+  const leet = pw.toLowerCase().replace(/[@4]/g, 'a').replace(/3/g, 'e').replace(/[1!]/g, 'i').replace(/0/g, 'o').replace(/[$5]/g, 's');
+  if (COMMON.has(pw.toLowerCase()) || COMMON.has(base) || COMMON.has(leet)) {
+    bits = Math.min(bits, 10);
+    issues.push('Very common password');
+  }
+  if (/(.)\1{2,}/.test(pw)) { bits -= 10; issues.push('Repeated characters'); }
+  if (hasSequence(pw)) { bits -= 12; issues.push('Keyboard or alphabet sequence'); }
+  if (/(19|20)\d{2}/.test(pw)) { bits -= 6; issues.push('Contains a year'); }
+  if (pw.length < 12) issues.push('Shorter than 12 characters');
+  bits = Math.max(0, Math.round(bits));
+  const score = bits < 28 ? 0 : bits < 45 ? 1 : bits < 60 ? 2 : bits < 80 ? 3 : 4;
+  const label = ['Very weak', 'Weak', 'Fair', 'Strong', 'Very strong'][score];
+  return { bits, score, label, issues };
+}

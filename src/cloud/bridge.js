@@ -29,10 +29,12 @@ const api = {
   async stat(provider, acct, id) { return PROV[provider].stat(await rec(provider, acct), { id }); },
   async read(provider, acct, id) {
     const r = await rec(provider, acct);
-    const [data, meta] = await Promise.all([PROV[provider].read(r, { id }), PROV[provider].stat(r, { id }).catch(() => null)]);
+    // Revision first: if the file changes while downloading, the next save sees it and merges.
+    const meta = await PROV[provider].stat(r, { id }).catch(() => null);
+    const data = await PROV[provider].read(r, { id });
     return { data, meta };
   },
-  async write(provider, acct, id, data) { return PROV[provider].write(await rec(provider, acct), { id }, data); },
+  async write(provider, acct, id, data, rev) { return PROV[provider].write(await rec(provider, acct), { id }, data, rev || null); },
   async create(provider, acct, name, data) { return PROV[provider].create(await rec(provider, acct), name, data); },
   async disconnect(provider, acct) { await accounts.remove(provider, acct); sessionPasswords.delete(acct); return true; },
   async disconnectAll() { await accounts.clear(); sessionPasswords.clear(); return true; },
