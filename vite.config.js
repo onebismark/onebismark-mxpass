@@ -87,6 +87,8 @@ function securityPlugin(isTauri, t) {
           // Installed app: open .kdbx/.kdb files from the operating system, reuse the open window.
           file_handlers: [{ action: t.page, accept: { 'application/x-keepass2': ['.kdbx'], 'application/octet-stream': ['.kdbx', '.kdb'] } }],
           launch_handler: { client_mode: ['focus-existing', 'auto'] },
+          // Android: share a .kdbx (or KeePass XML / CSV) from the Files app to the installed MXPass.
+          share_target: { action: `${t.page}${t.page.includes('?') ? '&' : '?'}share-target`, method: 'POST', enctype: 'multipart/form-data', params: { files: [{ name: 'file', accept: ['*/*', '.kdbx', '.kdb', '.xml', '.csv', 'application/octet-stream', 'application/x-keepass2', 'text/xml', 'text/csv'] }] } },
           shortcuts: [
             { name: 'New vault', short_name: 'New', url: `${t.page}?action=new`, icons: [{ src: url('icon-192.png'), sizes: '192x192' }] },
             { name: 'Open file', short_name: 'Open', url: `${t.page}?action=open`, icons: [{ src: url('icon-192.png'), sizes: '192x192' }] },
@@ -139,8 +141,26 @@ self.addEventListener('message', (e) => {
 
 self.addEventListener('fetch', (e) => {
   const req = e.request;
-  if (req.method !== 'GET') return;
   const u = new URL(req.url);
+  if (req.method === 'POST' && u.origin === self.location.origin && u.searchParams.has('share-target')) {
+    // A file shared to the installed app. It stays on this device: parked in a local cache that
+    // MXPass reads once and deletes, then the app opens it.
+    e.respondWith((async () => {
+      try {
+        const form = await req.formData();
+        const files = form.getAll('file').filter((f) => f && typeof f === 'object');
+        const c = await caches.open('mxshare');
+        await Promise.all((await c.keys()).map((k) => c.delete(k)));
+        await Promise.all(files.slice(0, 3).map((f, i) => c.put(new Request(self.location.origin + '/__mxshare/' + i),
+          new Response(f, { headers: { 'x-name': encodeURIComponent(f.name || 'vault.kdbx'), 'x-mtime': String(f.lastModified || Date.now()) } }))));
+      } catch (err) { /* the app shows "nothing was shared" */ }
+      const to = new URL(PAGE);
+      to.searchParams.set('shared', '1');
+      return Response.redirect(to.href, 303);
+    })());
+    return;
+  }
+  if (req.method !== 'GET') return;
   if (u.origin !== self.location.origin || !u.href.startsWith(SCOPE)) return;
   if (req.mode === 'navigate' && u.pathname === new URL(CLOUD).pathname) {
     e.respondWith(caches.match(CLOUD, { ignoreVary: true }).then((r) => r || fetch(req)));

@@ -17,11 +17,20 @@ export const backend = native ? 'native' : hasFsa ? 'fsa' : 'download';
 
 const KDBX_TYPES = [{ description: 'KeePass database', accept: { 'application/octet-stream': ['.kdbx'] } }];
 
+// Phones and tablets filter pickers by file type, and they have no type for .kdbx, so KeePass files
+// show up greyed out or not at all. There we show every file and recognise vaults by their contents.
+const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+export const isMobile = typeof navigator !== 'undefined' && (navigator.userAgentData?.mobile === true
+  || /Android|iPhone|iPad|iPod|Mobile|Silk|Kindle/i.test(ua)
+  || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)); // iPadOS reports itself as a Mac
+
 function pickWithInput(accept) {
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
-    if (accept) input.accept = accept;
+    // On phones keep only MIME filters (e.g. image/*), which work there; drop extension filters like .kdbx.
+    const filter = isMobile ? (accept || '').split(',').map((x) => x.trim()).filter((x) => x.includes('/')).join(',') : accept;
+    if (filter) input.accept = filter;
     input.addEventListener('change', async () => {
       const f = input.files?.[0];
       if (!f) return resolve(null);
@@ -52,7 +61,7 @@ export async function openDatabaseFile(accept = '.kdbx,.kdb') {
   if (native) return native.openDatabase();
   if (hasFsa) {
     try {
-      const [handle] = await window.showOpenFilePicker({ types: KDBX_TYPES, excludeAcceptAllOption: false, multiple: false });
+      const [handle] = await window.showOpenFilePicker(isMobile ? { multiple: false } : { types: KDBX_TYPES, excludeAcceptAllOption: false, multiple: false });
       const f = await handle.getFile();
       return { name: f.name, data: await f.arrayBuffer(), handle, mtime: f.lastModified };
     } catch (e) {

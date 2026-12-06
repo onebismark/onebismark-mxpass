@@ -500,3 +500,20 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 .cloud-files { max-height: 55vh; overflow: auto; }
 .cloud-file { width: 100%; }
 .cloud-file .cloud-meta { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+
+/* Phones and narrow windows: with no entry selected, give the whole height to the list. */
+@media (max-width: 1000px) {
+  .panes:has(.detail-empty) { grid-template-rows: minmax(0, 1fr) 0; }
+  .panes:has(.detail-empty) .detail { display: none; }
+}
+@media (max-width: 640px) {
+  .panes:has(.detail-empty) { grid-template-rows: auto minmax(0, 1fr) 0; }
+}
+@media (pointer: coarse) { .detail-empty .small { display: none; } } /* keyboard hints on touch screens */
+@media (max-width: 640px) {
+  .detail { padding: 16px; }
+  .detail-head { flex-wrap: wrap; gap: 10px 12px; }
+  .detail-title { flex: 1 1 calc(100% - 70px); }
+  .detail-title h2 { font-size: 19px; overflow-wrap: break-word; }
+  .detail-actions { flex: 1 1 100%; justify-content: flex-end; }
+}

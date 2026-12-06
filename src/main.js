@@ -8,7 +8,7 @@ import {
 } from './ui/common.js';
 import { renderVault, stopTimers } from './ui/vault.js';
 import { createDatabase, openDatabase, saveDatabase, makeCredentials, generateKeyFile, KDF_PRESETS, kdbxweb, getField } from './core/vault.js';
-import { isKdb, convertKdb } from './core/kdb-detect.js';
+import { isKdb, convertKdb, sniffFile } from './core/kdb-detect.js';
 import { strength } from './core/health.js';
 import { generatePassphrase, ensureWords } from './core/generator.js';
 import * as storage from './platform/storage.js';
@@ -206,8 +206,17 @@ async function openFlow() {
   openPicked(file);
 }
 function openPicked(file) {
-  if (/\.(xml|csv)$/i.test(file.name)) return importAsNewVault(file);
-  renderUnlock({ name: file.name, data: file.data, handle: file.handle ?? file.path ?? null, mtime: file.mtime });
+  const kind = sniffFile(file.name, file.data);
+  if (!kind) {
+    return toast(`${file.name || 'That file'} isn't a KeePass database (.kdbx or .kdb), KeePass XML or CSV export`, 'error');
+  }
+  // Phones sometimes drop or change the extension ("vault", "vault.kdbx.bin"): give it back.
+  let name = file.name || 'vault';
+  if (kind === 'kdbx' && !/\.kdbx$/i.test(name)) name = `${name.replace(/\.(bin|dat|tmp)$/i, '')}.kdbx`;
+  if (kind === 'xml' && !/\.xml$/i.test(name)) name = `${name}.xml`;
+  if (kind === 'csv' && !/\.csv$/i.test(name)) name = `${name}.csv`;
+  if (kind === 'xml' || kind === 'csv') return importAsNewVault({ ...file, name });
+  renderUnlock({ name, data: file.data, handle: file.handle ?? file.path ?? null, mtime: file.mtime });
 }
 
 async function importAsNewVault(file) {
@@ -833,10 +842,30 @@ offline.init({ notify: toast });
 offline.onChange(renderNetPills);
 
 // App shortcuts from the installed app's menu (?action=new | generator | open).
-const startAction = new URLSearchParams(location.search).get('action');
+const startParams = new URLSearchParams(location.search);
+const startAction = startParams.get('action') || (startParams.has('shared') ? 'shared' : null);
+
+/** A file shared to the installed app (Android share sheet). The offline worker parks it briefly in
+ *  this device's cache; read it once, then delete it. */
+async function openShared() {
+  if (!('caches' in window)) return;
+  const c = await caches.open('mxshare');
+  const keys = await c.keys();
+  let opened = false;
+  for (const k of keys) {
+    const r = await c.match(k);
+    await c.delete(k);
+    if (!r || opened) continue;
+    opened = true;
+    openPicked({ name: decodeURIComponent(r.headers.get('x-name') || 'vault.kdbx'), data: await r.arrayBuffer(), handle: null, mtime: +r.headers.get('x-mtime') || Date.now() });
+  }
+  if (!opened) toast('Nothing was shared. Share a .kdbx file to MXPass from your Files app', 'warn');
+}
+
 tryRestore().then(async (ok) => {
   if (!ok) await renderWelcome();
-  if (startAction === 'new') createFlow();
+  if (startAction === 'shared') await openShared().catch((e) => toast(`Couldn't open the shared file: ${e.message}`, 'error'));
+  else if (startAction === 'new') createFlow();
   else if (startAction === 'open') openFlow();
   else if (startAction === 'generator') (await import('./ui/dialogs.js')).generatorModal();
   if (startAction) history.replaceState(null, '', location.pathname);
