@@ -124,6 +124,20 @@ The redirect URI is the connector page: `https://<your-domain>/cloud` for the st
 
 App keys identify the MXPass app, not a person: once they are built in, **every visitor** can connect their own Dropbox, Google Drive or OneDrive account; each person signs in to their own account and only sees their own files. Build the keys in with environment variables: `VITE_DROPBOX_APP_KEY`, `VITE_GDRIVE_CLIENT_ID`, `VITE_ONEDRIVE_CLIENT_ID` (Vercel project settings for the standalone app; GitHub Actions variables `MXPASS_DROPBOX_APP_KEY`, `MXPASS_GDRIVE_CLIENT_ID`, `MXPASS_ONEDRIVE_CLIENT_ID` in the site repo). These are public client IDs, not secrets.
 
+## Android app (autofill)
+
+The Tauri build also targets Android. GitHub Actions builds a signed APK on every push (artifact **MXPass-Android**).
+
+- **Files:** you pick a `.kdbx` with Android's file picker (on the phone, or in Drive/Dropbox/Nextcloud apps that offer files). MXPass reads and saves that file in place. It needs no storage permission and has no network access.
+- **Autofill:** turn it on in Settings → *Autofill in other apps* → *Turn on in Android settings* (pick MXPass as the autofill service). Chrome also needs *Settings → Autofill services → Autofill using another service*.
+  - While a vault is unlocked, its logins are kept in memory for the autofill service. Locking or closing the vault clears them, and nothing is written to disk.
+  - Websites are matched by domain. Apps are matched by an `androidapp://com.example.app` URL or an `AndroidApp` field (the KeePassDX / Keepass2Android convention).
+  - For any other app, tap *Choose from MXPass…* once. Your pick is remembered on the phone (entry IDs only).
+  - When the vault is locked, *Unlock MXPass* opens the app. Your login is offered right after you unlock.
+- **Fingerprint / face unlock:** uses a key in the Android Keystore that only works after a strong biometric check. Enrolling a new fingerprint turns it off for that vault.
+- **Signing:** to sign with your own key, so updates install over each other, add the repo secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_ALIAS`. Without them, each build is signed with a throwaway test key.
+- Code lives in `src-tauri/plugins/mxandroid` (Kotlin) and `src/platform/android*.js`.
+
 ## Tests
 
 - `npm test`: unit tests (crypto, KDBX, TOTP, importers…)

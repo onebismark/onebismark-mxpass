@@ -1,0 +1,13 @@
+[package]
+name = "tauri-plugin-mxandroid"
+version = "1.6.0"
+description = "MXPass Android bridge: device files (Storage Access Framework), autofill service, fingerprint unlock"
+edition = "2021"
+publish = false
+links = "tauri-plugin-mxandroid"
+
+[dependencies]
+tauri = "2"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

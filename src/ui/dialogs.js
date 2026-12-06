@@ -19,6 +19,7 @@ import { isKdb, convertKdb, sniffFile } from '../core/kdb-detect.js';
 import * as storage from '../platform/storage.js';
 import * as recent from '../platform/recent.js';
 import * as offline from '../platform/offline.js';
+import { isAndroidApp } from '../platform/android.js';
 
 // ---------- password / passphrase generator ----------
 export async function generatorModal(onUse) {
@@ -213,7 +214,8 @@ export function settingsModal() {
     device.supported ? sel('backupsKeep', 'Local backups of each database', [[0, 'Off'], [5, 'Keep 5'], [10, 'Keep 10'], [20, 'Keep 20'], [50, 'Keep 50']], null, 'Encrypted copies saved on this device (at most one every 10 minutes). Restore them from Database settings.') : null,
     device.supported ? chk('rememberKeyFiles', 'Remember key files on this device (less secure)', async (on) => { if (!on) { await device.forgetAllKeyFiles().catch(() => {}); toast('Remembered key files deleted'); } }) : null,
     recent.supported ? chk('rememberRecent', 'Remember recently opened files (file locations only)', (on) => recent.setEnabled(on)) : null,
-    h('div', { class: 'stack', ref: (el) => import('./cloudui.js').then((m) => put(el, m.cloudSettingsSection())) }),
+    isAndroidApp ? h('div', { class: 'stack', ref: (el) => import('./androidui.js').then((m) => put(el, m.autofillSection(chk))) }) : null,
+    isAndroidApp ? null : h('div', { class: 'stack', ref: (el) => import('./cloudui.js').then((m) => put(el, m.cloudSettingsSection())) }),
     offline.state.supported ? [
       h('h3', { class: 'sec-title' }, 'Offline app'),
       h('p', { class: 'muted small' }, offline.state.ready
@@ -243,6 +245,7 @@ export function settingsModal() {
             if (!(await confirmBox('Delete everything on this device?', 'All vaults stored on this device, offline copies, backups, remembered key files and fingerprint unlocks will be permanently deleted. Files saved elsewhere are not affected. Download copies first if you need them.', 'Delete everything', true))) return;
             await device.wipeAll();
             await import('../platform/biometric.js').then((b) => b.removeAll()).catch(() => {});
+            if (isAndroidApp) await import('../platform/android-extra.js').then((a) => a.forgetAutofillApps());
             toast('MXPass data on this device deleted', 'ok');
             closeModal();
           } }, 'Delete all MXPass data on this device')));

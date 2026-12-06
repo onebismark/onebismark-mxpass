@@ -10,7 +10,7 @@ import * as storage from './storage.js';
 
 const listeners = new Set();
 export const state = {
-  supported: typeof navigator !== 'undefined' && 'serviceWorker' in navigator && window.isSecureContext && /^https?:$/.test(location.protocol) && !storage.isDesktop,
+  supported: typeof navigator !== 'undefined' && 'serviceWorker' in navigator && window.isSecureContext && /^https?:$/.test(location.protocol) && !storage.isDesktop && !window.__TAURI__,
   ready: false, // app files cached: works with no connection
   updateReady: false,
   online: navigator.onLine,

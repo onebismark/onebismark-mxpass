@@ -1,6 +1,8 @@
 // Recently opened databases (like KeePassDX's file list). Stores only file references
 // (a browser file handle or a desktop path), never passwords or contents. Can be turned off.
-const native = typeof window !== 'undefined' ? window.mxpassNative : undefined;
+import { android } from './android.js';
+
+const native = typeof window !== 'undefined' ? window.mxpassNative || android || undefined : undefined;
 const DB = 'mxpass';
 const STORE = 'recent';
 const MAX = 8;

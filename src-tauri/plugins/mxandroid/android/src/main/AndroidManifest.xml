@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- No storage, contacts or other personal-data permissions: MXPass only reads the files you pick. -->
+    <!-- Lets the fill picker come back to the front right after you unlock MXPass. -->
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
+    <application>
+        <!-- Fills logins into other apps and browsers. Only active after the user picks MXPass in
+             Android Settings → Passwords / Autofill service. Holds nothing while the vault is locked. -->
+        <service
+            android:name="digital.markmix.mxandroid.MxAutofillService"
+            android:label="MXPass"
+            android:exported="true"
+            android:permission="android.permission.BIND_AUTOFILL_SERVICE"
+            tools:targetApi="o">
+            <intent-filter>
+                <action android:name="android.service.autofill.AutofillService" />
+            </intent-filter>
+            <meta-data android:name="android.autofill" android:resource="@xml/mx_autofill_service" />
+        </service>
+        <!-- "Unlock MXPass" / "Search MXPass" picker shown over the app being filled. -->
+        <activity
+            android:name="digital.markmix.mxandroid.AutofillPickActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/MxPickTheme"
+            android:windowSoftInputMode="adjustResize" />
+    </application>
+</manifest>

@@ -412,4 +412,32 @@ await t('YubiKey HMAC-SHA1 protocol (simulated key): vault needs the key, wrong 
   assert.deepEqual([...r2], [...want]);
 });
 
+await t('android autofill index: hosts, app links, recycle bin skipped', async () => {
+  const { buildIndex } = await import('../src/platform/android-extra.js');
+  const V = await import('../src/core/vault.js');
+  const db = createDatabase('Idx', makeCredentials('x'));
+  db.meta.recycleBinEnabled = true;
+  const root = db.getDefaultGroup();
+  const add = (title, user, pass, url, extra = {}) => {
+    const e = db.createEntry(root);
+    setField(e, 'Title', title); setField(e, 'UserName', user); setField(e, 'Password', pass); setField(e, 'URL', url);
+    for (const [k, v] of Object.entries(extra)) setField(e, k, v);
+    return e;
+  };
+  add('GitHub', 'me', 'gh-pass', 'https://github.com/login');
+  add('Bank app', 'acct', 'bank-pass', 'androidapp://com.bank.app', { AndroidApp1: 'com.bank.other', KP2A_URL_1: 'bank.example.com' });
+  add('No login', '', '', 'https://nothing.example');
+  const gone = add('Deleted', 'x', 'y', 'https://deleted.example');
+  db.remove(gone);
+  const out = buildIndex([{ key: 'k1', db }], V);
+  assert.deepEqual(out.map((e) => e.title).sort(), ['Bank app', 'GitHub']);
+  const gh = out.find((e) => e.title === 'GitHub');
+  assert.deepEqual(gh.hosts, ['github.com']);
+  assert.equal(gh.pass, 'gh-pass');
+  assert.ok(gh.id.startsWith('k1|'));
+  const bank = out.find((e) => e.title === 'Bank app');
+  assert.deepEqual(bank.apps.sort(), ['com.bank.app', 'com.bank.other']);
+  assert.deepEqual(bank.hosts, ['bank.example.com']);
+});
+
 console.log(`\n${pass} tests passed`);

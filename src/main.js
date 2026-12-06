@@ -17,6 +17,7 @@ import * as offline from './platform/offline.js';
 import * as session from './platform/session.js';
 import * as device from './platform/devicestore.js';
 import * as cloud from './platform/cloud.js';
+import { isAndroidApp } from './platform/android.js';
 
 // ---------- fast start ----------
 // The start and unlock screens need almost no code. The KeePass engine (kdbxweb + Argon2) and the
@@ -34,7 +35,7 @@ function ready() {
 const warmUp = () => requestAnimationFrame(() => setTimeout(() => {
   ready().catch(() => {});
   // Is fingerprint/face unlock possible here? (tiny module; decides whether its menu item shows)
-  if ('PublicKeyCredential' in window) import('./platform/biometric.js').then((b) => b.available()).then((v) => { S.bioAvailable = v; }, () => {});
+  if ('PublicKeyCredential' in window || isAndroidApp) import('./platform/biometric.js').then((b) => b.available()).then((v) => { S.bioAvailable = v; }, () => {});
 }, 0));
 const openDatabase = async (...a) => (await ready(), E.openDatabase(...a));
 const saveDatabase = async (...a) => (await ready(), E.saveDatabase(...a));
@@ -44,8 +45,16 @@ const createDatabase = (...a) => E.createDatabase(...a); // callers await ready(
 const getField = (...a) => E.getField(...a);
 const stopTimers = () => V?.stopTimers();
 function renderVault(el) {
-  if (V) return V.renderVault(el);
-  return ready().then(() => V.renderVault(el), (e) => toast(`Couldn't load MXPass: ${e.message}`, 'error'));
+  if (V) { autofillSync(); return V.renderVault(el); }
+  return ready().then(() => { autofillSync(); V.renderVault(el); }, (e) => toast(`Couldn't load MXPass: ${e.message}`, 'error'));
+}
+/** Android app: hand the unlocked vaults' logins to the autofill service (memory only); none open → cleared. */
+function autofillSync() {
+  if (!isAndroidApp) return;
+  import('./platform/android-extra.js').then((a) => {
+    if (!S.settings.androidAutofill || !E || !S.files.some((f) => f.db)) a.clearIndex();
+    else a.syncIndex(S.files, E);
+  });
 }
 
 const app = document.getElementById('app');
@@ -115,6 +124,7 @@ function welcomeBar() {
 
 async function renderWelcome() {
   S.screen = 'welcome';
+  autofillSync();
   document.title = 'MXPass';
   const listBox = h('div', { class: 'recent' });
   const haveOpen = S.files.length > 0;
@@ -293,6 +303,7 @@ function autoLockSelect() {
 }
 
 async function renderUnlock({ name, data, handle, mtime = null, lockedFile = null }) {
+  autofillSync();
   ready().catch(() => {}); // load the engine while the password is typed
   S.screen = 'locked';
   const fromLock = !!lockedFile;
@@ -704,6 +715,7 @@ function canAutoSave(f = S.file) {
 function markDirty(f = S.file) {
   if (!f || f.readOnly) return;
   f.dirty = true;
+  autofillSync();
   actions.updateHeader?.();
   scheduleSnapshot();
   if (canAutoSave(f)) {
@@ -1010,6 +1022,7 @@ async function lock() {
     }
   }
   S.entry = null; S.group = null; S.editing = false;
+  autofillSync();
   const f = S.file && !S.file.db ? S.file : S.files.find((x) => !x.db);
   if (f) renderUnlock({ name: f.name, data: f.lockedBlob, handle: f.handle, lockedFile: f });
 }
@@ -1020,7 +1033,7 @@ function unlockFile(f) {
 
 Object.assign(actions, {
   save, saveAll, lock, closeVault, closeFile, markDirty, canAutoSave, downloadCopy, unlockFile, saveToCloud, openCloud: openCloudFlow, cloudOn: () => cloud.enabled(),
-  biometric: biometricModal, bioOn: () => !!S.bioAvailable, syncNow,
+  biometric: biometricModal, bioOn: () => !!S.bioAvailable, syncNow, autofillSync,
   // Switch language without reloading: rebuild the current screen in the new language.
   relocalize: async () => {
     await loadLanguage(S.settings.lang);

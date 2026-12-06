@@ -2,16 +2,18 @@
 // { device: id, name } for vaults kept in this device's browser storage, { cloud, acct, id, name }
 // for files in the user's own cloud storage (optional, off by default; see platform/cloud.js), or a download marker.
 // Three backends, picked at runtime:
-//  1. Electron desktop: window.mxpassNative (minimal IPC bridge, atomic writes on disk)
+//  1. Electron desktop: window.mxpassNative (minimal IPC bridge, atomic writes on disk);
+//     Android app: the same interface over the Storage Access Framework (platform/android.js)
 //  2. File System Access API (Chrome/Edge/WebView2/Tauri): save back to the same file
 //  3. Fallback (Firefox/Safari): open with <input>, save by downloading
 // Database bytes are always encrypted here; plaintext never reaches disk.
 
 import * as device from './devicestore.js';
 import * as cloud from './cloud.js';
+import { android, isAndroidApp, nameOf } from './android.js';
 
-const native = typeof window !== 'undefined' ? window.mxpassNative : undefined;
-const hasFsa = typeof window !== 'undefined' && 'showOpenFilePicker' in window;
+const native = typeof window !== 'undefined' ? window.mxpassNative || android || undefined : undefined;
+const hasFsa = !isAndroidApp && typeof window !== 'undefined' && 'showOpenFilePicker' in window;
 
 export const backend = native ? 'native' : hasFsa ? 'fsa' : 'download';
 
@@ -20,7 +22,7 @@ const KDBX_TYPES = [{ description: 'KeePass database', accept: { 'application/oc
 // Phones and tablets filter pickers by file type, and they have no type for .kdbx, so KeePass files
 // show up greyed out or not at all. There we show every file and recognise vaults by their contents.
 const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
-export const isMobile = typeof navigator !== 'undefined' && (navigator.userAgentData?.mobile === true
+export const isMobile = isAndroidApp || typeof navigator !== 'undefined' && (navigator.userAgentData?.mobile === true
   || /Android|iPhone|iPad|iPod|Mobile|Silk|Kindle/i.test(ua)
   || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)); // iPadOS reports itself as a Mac
 
@@ -74,11 +76,13 @@ export async function openDatabaseFile(accept = '.kdbx,.kdb') {
 
 /** Pick any file (import sources, attachments, icons). */
 export async function openAnyFile(accept = '') {
+  if (isAndroidApp) return android.pickOnce();
   return pickWithInput(accept);
 }
 
 /** Read a key file (any file type is valid as a KeePass key file). */
 export async function openKeyFile() {
+  if (isAndroidApp) return android.pickOnce();
   return pickWithInput('');
 }
 
@@ -177,7 +181,7 @@ export function downloadFile(name, data, mime = 'application/octet-stream') {
 export function handleName(handle, fallback) {
   if (!handle) return fallback;
   if (isDevice(handle)) return handle.name || fallback;
-  if (typeof handle === 'string') return handle.split(/[\\/]/).pop();
+  if (typeof handle === 'string') return (isAndroidApp && nameOf(handle)) || handle.split(/[\\/]/).pop();
   return handle.name || fallback;
 }
 
@@ -188,4 +192,5 @@ export function openExternal(url) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
-export const isDesktop = !!native || !!window.__TAURI__;
+export const isDesktop = (!!window.mxpassNative || !!window.__TAURI__) && !isAndroidApp;
+export const isAndroid = isAndroidApp;

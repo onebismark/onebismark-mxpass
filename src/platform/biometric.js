@@ -3,6 +3,9 @@
 // password itself) is encrypted with a key that only this device's authenticator can produce after a
 // successful fingerprint/face check. Nothing leaves the device. Turning it off deletes the sealed key.
 
+import { isAndroidApp } from './android.js';
+import { bio as androidBio } from './android-extra.js';
+
 const DB = 'mxpass-bio';
 const SALT_INFO = new TextEncoder().encode('mxpass-bio-v1');
 
@@ -28,6 +31,7 @@ let avail = null;
 /** True when this device has a built-in fingerprint/face/PIN authenticator. */
 export function available() {
   if (avail) return avail;
+  if (isAndroidApp) return (avail = androidBio.available());
   avail = (async () => {
     if (!window.isSecureContext || !window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable) return false;
     try { return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); } catch { return false; }
@@ -37,10 +41,11 @@ export function available() {
 
 export async function has(key) {
   if (!key || !(await available())) return false;
+  if (isAndroidApp) return androidBio.has(key);
   return !!(await tx('readonly', (s) => s.get(key)).catch(() => null));
 }
-export const remove = (key) => tx('readwrite', (s) => s.delete(key));
-export const removeAll = () => tx('readwrite', (s) => s.clear());
+export const remove = (key) => (isAndroidApp ? androidBio.remove(key) : tx('readwrite', (s) => s.delete(key)));
+export const removeAll = () => (isAndroidApp ? androidBio.removeAll() : tx('readwrite', (s) => s.clear()));
 
 async function aesKey(prfOutput) {
   const base = await crypto.subtle.importKey('raw', prfOutput, 'HKDF', false, ['deriveKey']);
@@ -78,6 +83,7 @@ async function prf(credId, salt) {
  * @param secrets  { pw: Uint8Array|null, kf: Uint8Array|null } master key parts (hashes)
  */
 export async function enable(key, name, secrets) {
+  if (isAndroidApp) return androidBio.enable(key, secrets);
   if (!(await available())) throw new Error('This device has no fingerprint, face or PIN unlock that browsers can use.');
   const salt = crypto.getRandomValues(new Uint8Array(32));
   let cred;
@@ -107,6 +113,7 @@ export async function enable(key, name, secrets) {
 
 /** Fingerprint/face check → the vault's master key parts { pw, kf } (Uint8Array|null). */
 export async function unlock(key) {
+  if (isAndroidApp) return androidBio.unlock(key);
   const rec = await tx('readonly', (s) => s.get(key));
   if (!rec) throw new Error('Fingerprint unlock isn\'t set up for this vault on this device.');
   const out = await prf(rec.credId, rec.salt);

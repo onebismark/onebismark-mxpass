@@ -1,0 +1,7 @@
+[default]
+description = "Everything the MXPass app itself uses on Android."
+permissions = [
+  "allow-status", "allow-open-autofill-settings", "allow-set-index", "allow-clear-index", "allow-forget-apps",
+  "allow-open-document", "allow-create-document", "allow-read-document", "allow-write-document", "allow-stat-document", "allow-release-document",
+  "allow-bio-status", "allow-bio-enable", "allow-bio-unlock", "allow-bio-remove",
+]

@@ -10,7 +10,7 @@ export const VERSION = '1.6.0';
 export const DEFAULT_SETTINGS = {
   theme: 'system', // 'light' (off-white) | 'dark' | 'system'
   autoLockMin: 15, // 5–60 in steps of 5, chosen when unlocking
-  clipboardSec: 20, lockOnHide: false, autoSave: true, rememberRecent: true, stayUnlocked: true,
+  clipboardSec: 20, lockOnHide: false, autoSave: true, rememberRecent: true, stayUnlocked: true, androidAutofill: true,
   cacheOpened: true, // keep an encrypted offline copy of opened files on this device (KeeWeb-style)
   backupsKeep: 10, // local encrypted backups per database (0 = off)
   rememberKeyFiles: false,
