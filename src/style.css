@@ -258,7 +258,11 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
 
 /* ---------- v1.1 components ---------- */
 .welcome { position: relative; }
-.welcome-top { position: absolute; top: 14px; right: 16px; }
+.welcome-bar {
+  position: absolute; z-index: 2; top: max(14px, env(safe-area-inset-top)); left: max(16px, env(safe-area-inset-left)); right: max(16px, env(safe-area-inset-right));
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; pointer-events: none;
+}
+.welcome-bar > * { pointer-events: auto; }
 .theme-toggle { color: var(--text); }
 .recent { width: 100%; display: flex; flex-direction: column; gap: 4px; text-align: left; }
 .recent:empty { display: none; }
@@ -338,8 +342,14 @@ input[type=color] { width: 44px; height: 34px; padding: 2px; border: 1px solid v
   .ro-badge { display: none; }
 }
 .modal .sticky-actions { background: linear-gradient(transparent, var(--panel) 35%); bottom: -22px; padding-bottom: 14px; }
-.back-link { position: absolute; top: 18px; left: 18px; color: var(--muted); text-decoration: none; font-size: 13px; font-weight: 600; }
-.back-link:hover { color: var(--text); }
+.back-link {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 14px 0 10px; border-radius: 999px;
+  border: 1px solid var(--line); background: color-mix(in srgb, var(--panel) 85%, transparent); color: var(--muted);
+  text-decoration: none; font-family: var(--mono); font-size: 12px; letter-spacing: .06em; text-transform: uppercase;
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+}
+.welcome-top .theme-toggle { border: 1px solid var(--line); background: color-mix(in srgb, var(--panel) 85%, transparent); border-radius: 999px; width: 40px; height: 40px; }
+.back-link:hover { color: var(--accent); border-color: var(--accent); }
 
 /* offline / install status */
 .net-row { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
@@ -588,8 +598,7 @@ body { overscroll-behavior-y: none; }
   /* welcome / unlock */
   .welcome { padding: max(20px, env(safe-area-inset-top)) 12px calc(20px + env(safe-area-inset-bottom)); justify-content: flex-start; }
   .welcome-card { padding: 26px 18px; border-radius: 18px; }
-  .welcome-top { top: max(10px, env(safe-area-inset-top)); right: 10px; }
-  .back-link { top: max(14px, env(safe-area-inset-top)); left: 14px; }
+  .welcome-bar { position: static; width: 100%; max-width: 460px; margin: 0 auto 12px; }
 
   /* table view doesn't fit a phone: scroll sideways */
   .table-wrap { overflow-x: auto; }

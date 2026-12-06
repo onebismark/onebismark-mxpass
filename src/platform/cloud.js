@@ -72,7 +72,8 @@ export const disconnectAll = () => call('disconnectAll');
 export const addWebdav = (cfg) => call('addWebdav', cfg);
 export const webdavPassword = (acct, pass) => call('webdavPassword', acct, pass);
 
-const handleOf = (provider, acct, m) => ({ cloud: provider, acct, id: m.id, path: m.path || m.name, name: m.name });
+// rev = the provider's revision of the file we last read or wrote; uploads only replace that revision.
+const handleOf = (provider, acct, m) => ({ cloud: provider, acct, id: m.id, path: m.path || m.name, name: m.name, rev: m.rev || null });
 
 export async function read(h) {
   const { data, meta } = await call('read', h.cloud, h.acct, h.id);
@@ -81,8 +82,9 @@ export async function read(h) {
 export async function mtime(h) {
   return (await call('stat', h.cloud, h.acct, h.id)).modified ?? null;
 }
-export async function write(h, data) {
-  const m = await call('write', h.cloud, h.acct, h.id, copy(data));
+/** Upload. With a known revision this fails with code 'conflict' if the file changed elsewhere. */
+export async function write(h, data, { force = false } = {}) {
+  const m = await call('write', h.cloud, h.acct, h.id, copy(data), force ? null : h.rev || null);
   return { handle: handleOf(h.cloud, h.acct, m), mtime: m.modified ?? null };
 }
 export async function create(provider, acct, name, data) {

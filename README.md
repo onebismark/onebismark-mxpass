@@ -33,7 +33,8 @@ MXPass covers the KeePassDX feature set and KeeWeb's way of working with files, 
 **Cloud storage (optional, off by default, new in 1.3)**
 - Open and save vaults in **Dropbox**, **Google Drive**, **OneDrive** or any **WebDAV** server (Nextcloud, ownCloud, Synology…), KeeWeb-style
 - Turn it on in Settings → Cloud storage. Until you do, nothing changes: the app stays blocked from the network
-- Cloud vaults auto-save, keep an offline copy, and work offline: changes are kept on the device and upload when you're back online. Changes made on another device are detected and merged
+- **Saving to the cloud just works.** Auto-save is on by default; Save (Ctrl+S) uploads straight away. Every upload only replaces the version MXPass last saw. If the file was changed on another device meanwhile, MXPass downloads it, merges it with your changes automatically (KeePass merge: newest version of each entry wins, history kept, nothing lost) and uploads the result, with no dialog. Short network errors and "server busy" replies are retried automatically, and if a sign-in has expired, clicking Save reopens it
+- Cloud vaults keep an offline copy and work offline: changes are kept on the device and upload when you're back online. Pending auto-saves are written when you switch apps or close the tab
 - "Your vaults" lists cloud files; "Save to cloud…" moves any open vault into a connected account
 - Web app only. The Windows apps keep files on the computer
 
@@ -112,7 +113,7 @@ The redirect URI is the connector page: `https://<your-domain>/cloud` for the st
 | Google Drive | [Google Cloud console → Credentials](https://console.cloud.google.com/apis/credentials) | Enable the Drive API; OAuth client type "Web application"; add the redirect URI and your site as an authorized JavaScript origin. The `drive` scope needs Google's verification for public use |
 | OneDrive | [Microsoft Entra → App registrations](https://entra.microsoft.com/) | Accounts in any org + personal Microsoft accounts; platform "Single-page application" with the redirect URI; delegated `Files.ReadWrite`, `User.Read` |
 
-Build the keys in with environment variables: `VITE_DROPBOX_APP_KEY`, `VITE_GDRIVE_CLIENT_ID`, `VITE_ONEDRIVE_CLIENT_ID` (Vercel project settings for the standalone app; GitHub Actions variables `MXPASS_DROPBOX_APP_KEY`, `MXPASS_GDRIVE_CLIENT_ID`, `MXPASS_ONEDRIVE_CLIENT_ID` in the site repo). These are public client IDs, not secrets.
+App keys identify the MXPass app, not a person: once they are built in, **every visitor** can connect their own Dropbox, Google Drive or OneDrive account; each person signs in to their own account and only sees their own files. Build the keys in with environment variables: `VITE_DROPBOX_APP_KEY`, `VITE_GDRIVE_CLIENT_ID`, `VITE_ONEDRIVE_CLIENT_ID` (Vercel project settings for the standalone app; GitHub Actions variables `MXPASS_DROPBOX_APP_KEY`, `MXPASS_GDRIVE_CLIENT_ID`, `MXPASS_ONEDRIVE_CLIENT_ID` in the site repo). These are public client IDs, not secrets.
 
 ## Develop
 

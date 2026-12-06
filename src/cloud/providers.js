@@ -41,13 +41,30 @@ const rand = (n = 32) => b64url(crypto.getRandomValues(new Uint8Array(n)));
 const asciiJson = (o) => JSON.stringify(o).replace(/[\u007f-￿]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 const basic = (user, pass) => `Basic ${btoa(String.fromCharCode(...new TextEncoder().encode(`${user}:${pass}`)))}`;
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** fetch with automatic retries for brief network hiccups, rate limits and server errors. */
 async function request(url, opts = {}, what = 'Request') {
   let res;
-  try { res = await fetch(url, { ...opts, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' }); } catch {
-    throw new CloudError(navigator.onLine === false ? 'You are offline.' : `${what} failed: the server could not be reached (network or CORS).`, 'offline');
+  for (let attempt = 0; ; attempt++) {
+    try { res = await fetch(url, { ...opts, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' }); } catch {
+      if (navigator.onLine !== false && attempt < 2) { await sleep(800 * (attempt + 1)); continue; }
+      throw new CloudError(navigator.onLine === false ? 'You are offline.' : `${what} failed: the server could not be reached (network or CORS).`, 'offline');
+    }
+    if ((res.status === 429 || res.status >= 500) && attempt < 3) {
+      const wait = Math.min(10000, (+res.headers.get('Retry-After') || 0) * 1000 || 1000 * 2 ** attempt);
+      await sleep(wait);
+      continue;
+    }
+    break;
   }
   if (res.status === 401) throw new CloudError('Sign-in expired. Reconnect this account.', 'auth');
-  if (res.status === 404 || res.status === 409 && /not_found/.test(await res.clone().text().catch(() => ''))) throw new CloudError('File not found.', 'notfound');
+  if (res.status === 412) throw new CloudError('The file was changed somewhere else.', 'conflict');
+  if (res.status === 409) {
+    const t = await res.clone().text().catch(() => '');
+    if (/not_found/.test(t)) throw new CloudError('File not found.', 'notfound');
+    if (/conflict/.test(t)) throw new CloudError('The file was changed somewhere else.', 'conflict');
+  }
+  if (res.status === 404) throw new CloudError('File not found.', 'notfound');
   if (!res.ok) {
     let detail = '';
     try { detail = (await res.text()).slice(0, 200); } catch { /* ignore */ }
@@ -141,7 +158,7 @@ const dropbox = {
     const r = await request(`${DBX}/users/get_current_account`, { method: 'POST', headers: await bearer(rec) }, 'Dropbox');
     return (await r.json()).email || 'Dropbox';
   },
-  meta: (m) => ({ id: m.id, name: m.name, path: m.path_display, modified: Date.parse(m.server_modified), size: m.size }),
+  meta: (m) => ({ id: m.id, name: m.name, path: m.path_display, modified: Date.parse(m.server_modified), size: m.size, rev: m.rev }),
   async list(rec) {
     const out = [];
     let r = await (await request(`${DBX}/files/list_folder`, { method: 'POST', headers: { ...(await bearer(rec)), 'Content-Type': 'application/json' }, body: JSON.stringify({ path: '', recursive: true, limit: 2000 }) }, 'Dropbox')).json();
@@ -161,10 +178,11 @@ const dropbox = {
     return r.arrayBuffer();
   },
   async upload(rec, path, data, mode) {
-    const r = await request(`${DBXC}/files/upload`, { method: 'POST', headers: { ...(await bearer(rec)), 'Content-Type': 'application/octet-stream', 'Dropbox-API-Arg': asciiJson({ path, mode, autorename: mode === 'add', mute: true }) }, body: data }, 'Uploading to Dropbox');
+    const r = await request(`${DBXC}/files/upload`, { method: 'POST', headers: { ...(await bearer(rec)), 'Content-Type': 'application/octet-stream', 'Dropbox-API-Arg': asciiJson({ path, mode, autorename: mode === 'add', mute: true, strict_conflict: typeof mode === 'object' }) }, body: data }, 'Uploading to Dropbox');
     return this.meta(await r.json());
   },
-  write(rec, f, data) { return this.upload(rec, f.id, data, 'overwrite'); },
+  // With a known revision, Dropbox only accepts the upload if nobody changed the file meanwhile.
+  write(rec, f, data, rev) { return this.upload(rec, f.id, data, rev ? { '.tag': 'update', update: rev } : 'overwrite'); },
   create(rec, name, data) { return this.upload(rec, `/${name}`, data, 'add'); },
 };
 
@@ -175,12 +193,12 @@ const gdrive = {
     const r = await request(`${GD}/about?fields=user(emailAddress)`, { headers: await bearer(rec) }, 'Google Drive');
     return (await r.json()).user?.emailAddress || 'Google Drive';
   },
-  meta: (m) => ({ id: m.id, name: m.name, path: m.name, modified: Date.parse(m.modifiedTime), size: +m.size || 0 }),
+  meta: (m) => ({ id: m.id, name: m.name, path: m.name, modified: Date.parse(m.modifiedTime), size: +m.size || 0, rev: m.version ? String(m.version) : m.modifiedTime }),
   async list(rec) {
     const out = [];
     let pageToken = '';
     for (let page = 0; page < 10; page++) {
-      const q = form({ q: "name contains '.kdbx' and trashed = false", fields: 'nextPageToken,files(id,name,modifiedTime,size)', pageSize: '200', spaces: 'drive', ...(pageToken ? { pageToken } : {}) });
+      const q = form({ q: "name contains '.kdbx' and trashed = false", fields: 'nextPageToken,files(id,name,modifiedTime,size,version)', pageSize: '200', spaces: 'drive', ...(pageToken ? { pageToken } : {}) });
       const r = await (await request(`${GD}/files?${q}`, { headers: await bearer(rec) }, 'Google Drive')).json();
       for (const m of r.files || []) if (kdbx(m.name)) out.push(this.meta(m));
       if (!(pageToken = r.nextPageToken)) break;
@@ -188,20 +206,22 @@ const gdrive = {
     return out;
   },
   async stat(rec, f) {
-    return this.meta(await (await request(`${GD}/files/${encodeURIComponent(f.id)}?fields=id,name,modifiedTime,size`, { headers: await bearer(rec) }, 'Google Drive')).json());
+    return this.meta(await (await request(`${GD}/files/${encodeURIComponent(f.id)}?fields=id,name,modifiedTime,size,version`, { headers: await bearer(rec) }, 'Google Drive')).json());
   },
   async read(rec, f) {
     return (await request(`${GD}/files/${encodeURIComponent(f.id)}?alt=media`, { headers: await bearer(rec) }, 'Downloading from Google Drive')).arrayBuffer();
   },
-  async write(rec, f, data) {
-    const r = await request(`${GDU}/files/${encodeURIComponent(f.id)}?uploadType=media&fields=id,name,modifiedTime,size`, { method: 'PATCH', headers: { ...(await bearer(rec)), 'Content-Type': 'application/octet-stream' }, body: data }, 'Uploading to Google Drive');
+  async write(rec, f, data, rev) {
+    // Drive has no conditional upload: check the version right before writing.
+    if (rev && (await this.stat(rec, f)).rev !== rev) throw new CloudError('The file was changed somewhere else.', 'conflict');
+    const r = await request(`${GDU}/files/${encodeURIComponent(f.id)}?uploadType=media&fields=id,name,modifiedTime,size,version`, { method: 'PATCH', headers: { ...(await bearer(rec)), 'Content-Type': 'application/octet-stream' }, body: data }, 'Uploading to Google Drive');
     return this.meta(await r.json());
   },
   async create(rec, name, data) {
     const boundary = `mxpass${rand(8)}`;
     const head = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ name, mimeType: 'application/octet-stream' })}\r\n--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n`;
     const body = new Blob([head, data, `\r\n--${boundary}--`]);
-    const r = await request(`${GDU}/files?uploadType=multipart&fields=id,name,modifiedTime,size`, { method: 'POST', headers: { ...(await bearer(rec)), 'Content-Type': `multipart/related; boundary=${boundary}` }, body }, 'Uploading to Google Drive');
+    const r = await request(`${GDU}/files?uploadType=multipart&fields=id,name,modifiedTime,size,version`, { method: 'POST', headers: { ...(await bearer(rec)), 'Content-Type': `multipart/related; boundary=${boundary}` }, body }, 'Uploading to Google Drive');
     return this.meta(await r.json());
   },
 };
@@ -213,10 +233,10 @@ const onedrive = {
     const j = await r.json();
     return j.mail || j.userPrincipalName || 'OneDrive';
   },
-  meta: (m) => ({ id: m.id, name: m.name, path: `${(m.parentReference?.path || '').replace(/^\/drive\/root:?/, '')}/${m.name}`, modified: Date.parse(m.lastModifiedDateTime), size: m.size }),
+  meta: (m) => ({ id: m.id, name: m.name, path: `${(m.parentReference?.path || '').replace(/^\/drive\/root:?/, '')}/${m.name}`, modified: Date.parse(m.lastModifiedDateTime), size: m.size, rev: m.eTag }),
   async list(rec) {
     const out = [];
-    let url = `${MS}/root/search(q='.kdbx')?$select=id,name,size,lastModifiedDateTime,parentReference,file&$top=200`;
+    let url = `${MS}/root/search(q='.kdbx')?$select=id,name,size,lastModifiedDateTime,parentReference,file,cTag,eTag&$top=200`;
     for (let page = 0; url && page < 10; page++) {
       const r = await (await request(url, { headers: await bearer(rec) }, 'OneDrive')).json();
       for (const m of r.value || []) if (m.file && kdbx(m.name)) out.push(this.meta(m));
@@ -225,13 +245,14 @@ const onedrive = {
     return out;
   },
   async stat(rec, f) {
-    return this.meta(await (await request(`${MS}/items/${encodeURIComponent(f.id)}?$select=id,name,size,lastModifiedDateTime,parentReference`, { headers: await bearer(rec) }, 'OneDrive')).json());
+    return this.meta(await (await request(`${MS}/items/${encodeURIComponent(f.id)}?$select=id,name,size,lastModifiedDateTime,parentReference,cTag,eTag`, { headers: await bearer(rec) }, 'OneDrive')).json());
   },
   async read(rec, f) {
     return (await request(`${MS}/items/${encodeURIComponent(f.id)}/content`, { headers: await bearer(rec) }, 'Downloading from OneDrive')).arrayBuffer();
   },
-  async write(rec, f, data) {
-    const r = await request(`${MS}/items/${encodeURIComponent(f.id)}/content`, { method: 'PUT', headers: { ...(await bearer(rec)), 'Content-Type': 'application/octet-stream' }, body: data }, 'Uploading to OneDrive');
+  async write(rec, f, data, rev) {
+    // If-Match: OneDrive refuses the upload (412) if the file changed since we read it.
+    const r = await request(`${MS}/items/${encodeURIComponent(f.id)}/content`, { method: 'PUT', headers: { ...(await bearer(rec)), 'Content-Type': 'application/octet-stream', ...(rev ? { 'If-Match': rev } : {}) }, body: data }, 'Uploading to OneDrive');
     return this.meta(await r.json());
   },
   async create(rec, name, data) {
@@ -263,13 +284,17 @@ const webdav = {
   async stat(rec, f) {
     const r = await request(f.id, { method: 'HEAD', headers: this.auth(rec) }, 'WebDAV');
     const name = decodeURIComponent(f.id.split('/').pop());
-    return { id: f.id, name, path: decodeURIComponent(new URL(f.id).pathname), modified: Date.parse(r.headers.get('Last-Modified') || '') || 0, size: +(r.headers.get('Content-Length') || 0) };
+    const lm = r.headers.get('Last-Modified') || '';
+    return { id: f.id, name, path: decodeURIComponent(new URL(f.id).pathname), modified: Date.parse(lm) || 0, size: +(r.headers.get('Content-Length') || 0), rev: r.headers.get('ETag') || lm || null };
   },
   async read(rec, f) {
     return (await request(f.id, { headers: this.auth(rec) }, 'Downloading from WebDAV')).arrayBuffer();
   },
-  async write(rec, f, data) {
-    await request(f.id, { method: 'PUT', headers: { ...this.auth(rec), 'Content-Type': 'application/octet-stream' }, body: data }, 'Uploading to WebDAV');
+  async write(rec, f, data, rev) {
+    // Use If-Match when the server gives ETags; otherwise compare right before writing.
+    const etag = rev && /^(W\/)?"/.test(rev) ? rev : null;
+    if (rev && !etag && (await this.stat(rec, f)).rev !== rev) throw new CloudError('The file was changed somewhere else.', 'conflict');
+    await request(f.id, { method: 'PUT', headers: { ...this.auth(rec), 'Content-Type': 'application/octet-stream', ...(etag ? { 'If-Match': etag } : {}) }, body: data }, 'Uploading to WebDAV');
     return this.stat(rec, f).catch(() => ({ id: f.id, name: decodeURIComponent(f.id.split('/').pop()), modified: Date.now() }));
   },
   async create(rec, name, data) {
