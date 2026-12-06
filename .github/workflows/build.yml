@@ -107,7 +107,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: 17 }
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: 'aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android' }
@@ -145,6 +145,13 @@ jobs:
           "$BT/zipalign" -f -p 4 "$APK" aligned.apk
           "$BT/apksigner" sign --ks release.jks --ks-pass "pass:$KS_PASS" --ks-key-alias "$ALIAS" --out "MXPass-Android-${{ github.sha }}.apk" aligned.apk
           "$BT/apksigner" verify --print-certs "MXPass-Android-${{ github.sha }}.apk" | head -3
+          # The APK must declare the autofill service and the fill picker, and ship the app.
+          MAN=$("$BT/aapt2" dump xmltree --file AndroidManifest.xml "MXPass-Android-${{ github.sha }}.apk")
+          echo "$MAN" | grep -q 'digital.markmix.mxandroid.MxAutofillService'
+          echo "$MAN" | grep -q 'android.permission.BIND_AUTOFILL_SERVICE'
+          echo "$MAN" | grep -q 'digital.markmix.mxandroid.AutofillPickActivity'
+          unzip -l "MXPass-Android-${{ github.sha }}.apk" | grep -q 'assets/index.html'
+          echo "APK checks passed: autofill service, fill picker and app files present"
           rm -f release.jks
       - uses: actions/upload-artifact@v4
         with:
