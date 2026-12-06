@@ -61,7 +61,7 @@ export function renderVault(app) {
   let ro = S.readOnly;
   if (!S.group && !S.filter) S.group = db.getDefaultGroup();
   const searchInput = h('input', {
-    class: 'search', type: 'search', placeholder: unlockedFiles().length > 1 ? 'Search all open vaults (Ctrl+F)' : 'Search (Ctrl+F)', value: S.search, autocomplete: 'off', spellcheck: 'false',
+    class: 'search', type: 'search', placeholder: `${unlockedFiles().length > 1 ? 'Search all open vaults' : 'Search'}${matchMedia('(pointer: coarse)').matches ? '' : ' (Ctrl+F)'}`, value: S.search, autocomplete: 'off', spellcheck: 'false',
     oninput: (e) => { S.search = e.target.value; renderList(); },
   });
   const titleEl = h('span', { class: 'db-title' });
@@ -69,21 +69,56 @@ export function renderVault(app) {
   const saveBtnEl = h('button', { class: 'icon-btn save-btn', onclick: () => actions.save() }, icon('save'));
   const colorDot = h('span', { class: 'db-dot' });
   const top = h('header', { class: 'topbar' },
+    h('button', { class: 'icon-btn nav-toggle', title: 'Vaults and groups', 'aria-label': 'Vaults and groups', onclick: () => toggleDrawer() }, icon('list')),
     h('div', { class: 'brand' }, logo(26), colorDot, titleEl, roBadge),
     h('div', { class: 'search-wrap' }, icon('search', 16), searchInput,
       h('button', { class: 'icon-btn small search-opts', title: 'Search options', onclick: () => searchOptionsModal(renderList) }, icon('filter', 15))),
     h('div', { class: 'top-actions' },
       h('span', { class: 'top-net' }),
       saveBtnEl,
-      h('button', { class: 'icon-btn', title: 'Password generator (Ctrl+G)', onclick: () => generatorModal() }, icon('dice')),
-      h('button', { class: 'icon-btn', title: 'Password health', onclick: healthModal }, icon('shield')),
-      themeToggle(),
-      h('button', { class: 'icon-btn', title: 'Lock all (Ctrl+L)', onclick: () => actions.lock() }, icon('lock')),
+      h('button', { class: 'icon-btn top-extra', title: 'Password generator (Ctrl+G)', onclick: () => generatorModal() }, icon('dice')),
+      h('button', { class: 'icon-btn top-extra', title: 'Password health', onclick: healthModal }, icon('shield')),
+      h('span', { class: 'top-extra' }, themeToggle()),
+      h('button', { class: 'icon-btn lock-top', title: 'Lock all (Ctrl+L)', onclick: () => actions.lock() }, icon('lock')),
       menuButton()));
-  const sidebar = h('aside', { class: 'sidebar' });
-  const list = h('section', { class: 'list' });
-  const detail = h('section', { class: 'detail' });
-  clear(app).appendChild(h('div', { class: 'vault' }, top, h('div', { class: 'panes' }, sidebar, list, detail)));
+  const sidebar = h('aside', { class: 'sidebar', 'aria-label': 'Vaults and groups' });
+  const list = h('section', { class: 'list', 'aria-label': 'Entries' });
+  const detail = h('section', { class: 'detail', 'aria-label': 'Entry' });
+  const scrim = h('div', { class: 'drawer-scrim', onclick: () => toggleDrawer(false) });
+  const vaultEl = h('div', { class: 'vault', dataset: { view: S.entry ? 'detail' : 'list' } }, top, h('div', { class: 'panes' }, sidebar, scrim, list, detail));
+  clear(app).appendChild(vaultEl);
+
+  // ---------- adaptive layout ----------
+  // Phones show one pane at a time (list ⇄ entry); tablets and small laptops show list + entry with the
+  // groups in a slide-out drawer; desktops show all three. CSS does the layout; this keeps track of
+  // which pane is in front and makes the system Back button/gesture return to the list.
+  const phone = () => window.matchMedia('(max-width: 759px)').matches;
+  function toggleDrawer(open = vaultEl.dataset.drawer !== 'open') {
+    if (open) vaultEl.dataset.drawer = 'open'; else delete vaultEl.dataset.drawer;
+    if (open) sidebar.querySelector('.group.active, .group, button')?.focus({ preventScroll: true });
+  }
+  function setView(v) {
+    const was = vaultEl.dataset.view;
+    vaultEl.dataset.view = v;
+    if (v === 'detail' && was !== 'detail' && phone() && !history.state?.mxEntry) history.pushState({ mxEntry: true }, '');
+    if (v === 'detail' && was !== 'detail') detail.scrollTop = 0;
+  }
+  /** Back from the entry pane: leave the editor first, then go back to the list. */
+  function goBack(fromHistory = false) {
+    if (S.editing && S.entry) {
+      if (S.entry._mxNew) { db.move(S.entry, null); S.entry = null; }
+      S.editing = false;
+      if (S.entry && fromHistory && phone()) history.pushState({ mxEntry: true }, '');
+      renderAll();
+      return;
+    }
+    S.entry = null;
+    renderList();
+    renderDetail();
+    updateHeader();
+  }
+  const backBtn = () => h('button', { type: 'button', class: 'icon-btn back-btn', title: 'Back', 'aria-label': 'Back', onclick: () => (history.state?.mxEntry ? history.back() : goBack()) }, icon('back'));
+  actions.mobileBack = () => { if (vaultEl.isConnected && vaultEl.dataset.view === 'detail') goBack(true); };
   actions.renderNetPills?.();
 
   /** Make the file that owns `item` the active one (multi-file workspace). */
@@ -456,7 +491,9 @@ export function renderVault(app) {
     clear(detail);
     const e = S.entry;
     if (e) activate(e);
+    setView(e ? 'detail' : 'list');
     if (!e) {
+      if (history.state?.mxEntry) history.replaceState(null, '');
       put(detail, h('div', { class: 'empty detail-empty' }, logo(56), h('p', null, 'Select an entry to view it'),
         h('p', { class: 'muted small' }, 'Ctrl+N new · Ctrl+S save · Ctrl+L lock · Ctrl+F search · drag entries onto groups to move them')));
       return;
@@ -493,6 +530,7 @@ export function renderVault(app) {
     const atts = [...e.binaries.entries()];
     put(detail,
       h('div', { class: 'detail-head' },
+        backBtn(),
         itemIcon(db, e, { size: 52, big: true }),
         h('div', { class: 'detail-title' },
           h('h2', null, getField(e, 'Title') || '(untitled)'),
@@ -697,7 +735,7 @@ export function renderVault(app) {
       renderAll();
     };
     put(detail, h('form', { class: 'editor stack', onsubmit: submit },
-      h('div', { class: 'detail-head' }, iconBtn, h('h2', null, isNew ? (e._mxTemplate && e._mxTemplate.id !== 'login' ? `New ${e._mxTemplate.name}` : 'New entry') : 'Edit entry')),
+      h('div', { class: 'detail-head' }, backBtn(), iconBtn, h('h2', null, isNew ? (e._mxTemplate && e._mxTemplate.id !== 'login' ? `New ${e._mxTemplate.name}` : 'New entry') : 'Edit entry')),
       h('label', { class: 'field' }, h('span', null, 'Title'), h('input', { value: f.Title, oninput: (ev) => (f.Title = ev.target.value), autocomplete: 'off', required: true })),
       e._mxTemplate?.noUser ? null : h('label', { class: 'field' }, h('span', null, 'Username'), h('input', { value: f.UserName, oninput: (ev) => (f.UserName = ev.target.value), autocomplete: 'off', spellcheck: 'false' })),
       e._mxTemplate?.hidePassword && !f.Password ? null : [h('div', { class: 'field' }, h('span', null, 'Password'),
@@ -750,11 +788,13 @@ export function renderVault(app) {
   }
 
   function selectGroup(g) {
+    toggleDrawer(false);
     activate(g);
     S.group = g; S.filter = null; S.entry = null; S.editing = false; S.search = ''; searchInput.value = '';
     renderAll();
   }
   function selectFilter(k) {
+    toggleDrawer(false);
     S.filter = k === 'all' ? 'all' : k; S.entry = null; S.editing = false; S.search = ''; searchInput.value = '';
     renderAll();
   }
@@ -930,6 +970,12 @@ function menuButton() {
       f && !f.readOnly ? item('Import CSV / KeePass XML…', () => importIntoFlow(f), 'upload') : null,
       item('Export…', () => exportModal(f), 'upload'),
       h('hr'),
+      // On phones these live here instead of the top bar.
+      h('div', { class: 'm-only' },
+        item('Password generator', () => generatorModal(), 'dice'),
+        item('Password health', healthModal, 'shield'),
+        item('Switch theme', () => document.querySelector('.theme-toggle')?.click(), 'moon'),
+        h('hr')),
       item('Settings…', settingsModal, 'gear'),
       item('Keyboard shortcuts', shortcutsModal, 'info', '?'),
       item('About MXPass', aboutModal, 'info'),

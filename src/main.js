@@ -811,6 +811,8 @@ window.addEventListener('keydown', (e) => {
   }
   actions.keyCommand?.(e);
 });
+// Phones: the system Back button/gesture closes an open entry and returns to the list.
+window.addEventListener('popstate', () => actions.mobileBack?.());
 window.addEventListener('beforeunload', (e) => {
   const unsaved = S.files.some((f) => f.dirty && !f.readOnly && !f.demo);
   if (unsaved && !(sessionEnabled() && sessionFresh)) { e.preventDefault(); e.returnValue = ''; }

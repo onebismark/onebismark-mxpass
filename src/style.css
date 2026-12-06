@@ -256,26 +256,6 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
 .toast.error { border-color: rgba(248, 113, 113, .6); color: var(--bad); }
 .toast.out { opacity: 0; transform: translateY(6px); }
 
-/* responsive */
-@media (max-width: 1000px) {
-  .panes { grid-template-columns: 200px 1fr; }
-  .detail { grid-column: 1 / -1; border-top: 1px solid var(--line); }
-  .panes { grid-template-rows: minmax(0, 1fr) minmax(0, 1.2fr); }
-}
-@media (max-width: 640px) {
-  .brand .db-title { display: none; }
-  .brand { flex: 0 0 auto; }
-  .panes { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr) minmax(0, 1.3fr); }
-  .sidebar { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); }
-  .side-head { display: none; }
-  .tree { flex-direction: row; }
-  .group[data-depth] { padding-left: 10px; white-space: nowrap; width: auto; }
-  .group.bin { margin-top: 0; }
-  .kv { grid-template-columns: 90px 1fr auto; }
-  .top-actions .icon-btn { width: 30px; }
-  .detail { padding: 16px; }
-}
-
 /* ---------- v1.1 components ---------- */
 .welcome { position: relative; }
 .welcome-top { position: absolute; top: 14px; right: 16px; }
@@ -501,19 +481,160 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 .cloud-file { width: 100%; }
 .cloud-file .cloud-meta { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
 
-/* Phones and narrow windows: with no entry selected, give the whole height to the list. */
-@media (max-width: 1000px) {
-  .panes:has(.detail-empty) { grid-template-rows: minmax(0, 1fr) 0; }
-  .panes:has(.detail-empty) .detail { display: none; }
+/* =====================================================================
+   Adaptive layout: fits every screen from small phones to 4K monitors.
+   ≥1100px  three panes: groups · list · entry (wider on big screens)
+   760–1099 two panes: list · entry; groups slide in from the left
+   <760     one pane at a time: list ⇄ entry (Back returns to the list)
+   ===================================================================== */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body { overscroll-behavior-y: none; }
+#app, .vault { height: 100%; height: 100dvh; }
+.vault { overflow: hidden; }
+.panes { position: relative; }
+.list, .detail, .sidebar { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.nav-toggle, .back-btn, .m-only, .drawer-scrim { display: none; }
+.topbar { padding-left: max(14px, env(safe-area-inset-left)); padding-right: max(14px, env(safe-area-inset-right)); padding-top: max(10px, env(safe-area-inset-top)); }
+.detail > * { max-width: 920px; }
+.detail .editor { max-width: 720px; }
+.toasts { bottom: calc(18px + env(safe-area-inset-bottom)); max-width: calc(100vw - 24px); }
+.toast { max-width: 100%; overflow-wrap: anywhere; }
+.modal { max-height: calc(100dvh - 32px); overscroll-behavior: contain; }
+
+/* big monitors: more room for the list and the entry */
+@media (min-width: 1600px) {
+  .panes { grid-template-columns: 280px minmax(320px, 420px) 1fr; }
+  .detail { padding: 30px 40px; }
 }
-@media (max-width: 640px) {
-  .panes:has(.detail-empty) { grid-template-rows: auto minmax(0, 1fr) 0; }
+@media (min-width: 2200px) {
+  .panes { grid-template-columns: 320px 480px 1fr; }
+  :root { --app-font: 15px; }
 }
-@media (pointer: coarse) { .detail-empty .small { display: none; } } /* keyboard hints on touch screens */
-@media (max-width: 640px) {
-  .detail { padding: 16px; }
-  .detail-head { flex-wrap: wrap; gap: 10px 12px; }
-  .detail-title { flex: 1 1 calc(100% - 70px); }
-  .detail-title h2 { font-size: 19px; overflow-wrap: break-word; }
-  .detail-actions { flex: 1 1 100%; justify-content: flex-end; }
+
+/* laptops */
+@media (min-width: 1100px) and (max-width: 1279px) {
+  .panes { grid-template-columns: 210px minmax(250px, 300px) 1fr; }
+  .detail { padding: 20px 22px; }
+}
+
+/* tablets, small laptops, split-screen: groups become a drawer */
+@media (max-width: 1099px) {
+  .nav-toggle { display: inline-grid; }
+  .panes { grid-template-columns: minmax(260px, 38%) 1fr; grid-template-rows: minmax(0, 1fr); }
+  .sidebar {
+    position: absolute; z-index: 30; inset: 0 auto 0 0; width: min(320px, 86vw);
+    transform: translateX(-102%); transition: transform .22s ease; box-shadow: 0 20px 60px var(--shadow);
+    padding-bottom: calc(12px + env(safe-area-inset-bottom)); padding-left: max(8px, env(safe-area-inset-left));
+  }
+  .vault[data-drawer=open] .sidebar { transform: none; }
+  .vault[data-drawer=open] .drawer-scrim { display: block; position: absolute; inset: 0; z-index: 29; background: color-mix(in srgb, var(--bg) 40%, rgba(5, 7, 14, .45)); animation: fade .15s ease-out; }
+  .brand { flex: 0 1 auto; }
+  .detail { padding: 20px 22px; }
+}
+
+/* phones: one pane at a time */
+@media (max-width: 759px) {
+  .topbar { gap: 6px; padding-top: max(8px, env(safe-area-inset-top)); padding-bottom: 8px; }
+  .brand, .top-extra, .top-net { display: none !important; }
+  .m-only { display: block; }
+  .search-wrap { min-width: 0; max-width: none; }
+  .top-actions { gap: 0; margin-left: 0; }
+  .panes { display: block; }
+  .list, .detail { position: absolute; inset: 0; border: 0; }
+  .vault[data-view=list] .detail, .vault[data-view=detail] .list { visibility: hidden; pointer-events: none; }
+  .vault[data-view=detail] .detail { animation: slide-in .18s ease-out; }
+  .back-btn { display: inline-grid; flex: none; margin-left: -6px; }
+  .list { padding-bottom: env(safe-area-inset-bottom); }
+  .list-head { padding: 10px 12px 8px; }
+  .entries { padding: 0 6px 16px; }
+  .entry { padding: 11px 10px; min-height: 56px; }
+  .detail { padding: 12px max(14px, env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left)); }
+  .detail > * { max-width: none; }
+  .detail-empty { display: none; }
+
+  /* entry header: back · icon · title, then the actions on their own row */
+  .detail-head { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; gap: 10px 12px; margin-bottom: 14px; position: sticky; top: -12px; z-index: 2; background: var(--bg); padding: 12px 0 10px; margin-top: -12px; }
+  .detail-head .avatar.big { width: 42px; height: 42px; font-size: 18px; border-radius: 12px; }
+  .detail-title h2 { font-size: 19px; line-height: 1.25; overflow-wrap: break-word; word-break: normal; hyphens: auto; }
+  .detail-actions { grid-column: 1 / -1; justify-content: flex-start; flex-wrap: wrap; }
+  .detail-actions .btn { flex: 1 1 auto; max-width: 180px; }
+  .editor .detail-head h2 { font-size: 19px; }
+
+  /* fields: label on top, value full width, actions at the end */
+  .card { border-radius: 14px; }
+  .kv { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "k k" "v a"; gap: 2px 8px; padding: 10px 12px; }
+  .kv > .k { grid-area: k; }
+  .kv > .val, .kv > .strength-chip, .kv > :nth-child(2) { grid-area: v; min-width: 0; }
+  .kv > .kv-actions { grid-area: a; }
+  .kv .k:empty { display: none; }
+  .val { font-size: 15px; }
+  .otp-code { font-size: 22px; }
+
+  /* forms */
+  .grid2, .grid3 { grid-template-columns: 1fr; }
+  .custom-row { grid-template-columns: 1fr auto auto; }
+  .custom-row > :first-child { grid-column: 1 / -1; }
+  .sticky-actions { padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+  .sticky-actions .row { flex-wrap: wrap; }
+
+  /* dialogs become bottom sheets, menus too */
+  .overlay { place-items: end center; padding: 0; }
+  .modal, .modal.wide { width: 100%; max-height: calc(100dvh - max(24px, env(safe-area-inset-top))); border-radius: 20px 20px 0 0; padding: 18px max(16px, env(safe-area-inset-right)) calc(18px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); animation: sheet-up .2s ease-out; }
+  .modal .row.end { flex-wrap: wrap; }
+  .menu { left: 8px !important; right: 8px !important; top: auto !important; bottom: calc(8px + env(safe-area-inset-bottom)) !important; max-height: 70dvh; overflow: auto; animation: sheet-up .18s ease-out; }
+  .menu-item { padding: 12px 14px; }
+  .menu { box-shadow: 0 0 0 100vmax color-mix(in srgb, var(--bg) 35%, rgba(5, 7, 14, .5)), 0 -10px 40px var(--shadow); }
+
+  /* welcome / unlock */
+  .welcome { padding: max(20px, env(safe-area-inset-top)) 12px calc(20px + env(safe-area-inset-bottom)); justify-content: flex-start; }
+  .welcome-card { padding: 26px 18px; border-radius: 18px; }
+  .welcome-top { top: max(10px, env(safe-area-inset-top)); right: 10px; }
+  .back-link { top: max(14px, env(safe-area-inset-top)); left: 14px; }
+
+  /* table view doesn't fit a phone: scroll sideways */
+  .table-wrap { overflow-x: auto; }
+}
+@keyframes slide-in { from { transform: translateX(14px); opacity: .6; } }
+@keyframes sheet-up { from { transform: translateY(24px); opacity: .5; } }
+
+/* very small phones (≤360px) */
+@media (max-width: 360px) {
+  .topbar { padding-left: 8px; padding-right: 8px; }
+  .top-actions .icon-btn { width: 34px; }
+  .detail-actions .btn { max-width: none; }
+  .top-actions .lock-top { display: none; } /* "Lock all" is in the menu */
+  .otp-code { font-size: 18px; }
+}
+
+/* short landscape screens (phones turned sideways) */
+@media (max-height: 480px) and (orientation: landscape) {
+  .topbar { padding-top: 6px; padding-bottom: 6px; }
+  .welcome { justify-content: flex-start; }
+  .modal, .modal.wide { max-height: 100dvh; }
+}
+
+/* touch screens: bigger targets, no iOS zoom on focus, no hover-only hints */
+@media (pointer: coarse) {
+  .icon-btn { width: 40px; height: 40px; }
+  .icon-btn.small { width: 36px; height: 36px; }
+  .btn.small { padding: 9px 14px; }
+  .group { padding-top: 10px; padding-bottom: 10px; }
+  input:not([type=checkbox]):not([type=range]), select, textarea { font-size: 16px; }
+  input[type=checkbox] { width: 20px; height: 20px; }
+  .detail-empty .small, .menu .kbd { display: none; }
+}
+.otp-code { white-space: nowrap; }
+.toast { font-size: 12.5px; max-width: min(420px, calc(100vw - 24px)); }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+@media (max-width: 759px) {
+  .toasts { left: 12px; right: 12px; transform: none; }
+  .toast { width: fit-content; max-width: 100%; }
+}
+/* touch screens have no hover: don't leave buttons highlighted after a tap */
+@media (hover: none) {
+  .icon-btn:hover { background: transparent; border-color: transparent; color: var(--muted); }
+  .btn:hover { transform: none; }
+  .entry:hover:not(.active), .group:hover:not(.active) { background: transparent; }
 }
