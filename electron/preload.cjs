@@ -13,4 +13,11 @@ contextBridge.exposeInMainWorld('mxpassNative', {
   recentRemove: (path) => ipcRenderer.invoke('mx:recentRemove', String(path)),
   recentClear: () => ipcRenderer.invoke('mx:recentClear'),
   recentSetEnabled: (on) => ipcRenderer.invoke('mx:recentSetEnabled', !!on),
+  // YubiKey: raw 8-byte HID feature reports to Yubico devices only (protocol runs in the app)
+  yk: {
+    list: () => ipcRenderer.invoke('mx:yk:list'),
+    send: (id, report) => ipcRenderer.invoke('mx:yk:send', String(id), Array.from(report)),
+    get: (id) => ipcRenderer.invoke('mx:yk:get', String(id)),
+    close: () => ipcRenderer.invoke('mx:yk:close'),
+  },
 });

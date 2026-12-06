@@ -16,6 +16,11 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+
+# YubiKey challenge-response (HID feature reports). Windows only; elsewhere the commands report no device.
+[target.'cfg(windows)'.dependencies]
+hidapi = "2.6"
 
 [profile.release]
 codegen-units = 1

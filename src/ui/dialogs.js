@@ -266,7 +266,7 @@ export function aboutModal() {
 
 // ---------- change master key ----------
 export function changeKeyModal() {
-  let pw = '', pw2 = '', keyFile = null;
+  let pw = '', pw2 = '', keyFile = null, ykSlot = S.file?.ykSlot || 0;
   const meter = strengthMeter();
   const err = h('p', { class: 'error-text' });
   const keyInfo = h('span', { class: 'muted small' }, 'No key file');
@@ -275,6 +275,12 @@ export function changeKeyModal() {
     if (pw !== pw2) return (err.textContent = 'Passwords do not match.');
     if (!pw && !keyFile) return (err.textContent = 'Set a password, a key file, or both.');
     await changeMasterKey(S.db, pw, keyFile);
+    if (storage.isDesktop) {
+      const yk = await import('../platform/yubikey-host.js');
+      await S.db.credentials.setChallengeResponse(ykSlot ? yk.challengeFn(ykSlot, { onTouch: () => toast('Touch your YubiKey (it\'s blinking)') }) : null);
+      S.file.ykSlot = ykSlot;
+      yk.rememberSlot(S.file.key, ykSlot);
+    }
     // The old master key sealed for fingerprint unlock no longer opens the vault.
     const hadBio = await import('../platform/biometric.js').then((b) => b.has(S.file.key).then((on) => on && b.remove(S.file.key).then(() => true))).catch(() => false);
     if (hadBio) toast('Fingerprint unlock was turned off for this vault. Turn it on again with the new key', 'warn');
@@ -295,6 +301,9 @@ export function changeKeyModal() {
           const hnd = await storage.saveAs('mxpass.keyx', kf, 'key');
           if (hnd) { keyFile = kf; keyInfo.textContent = 'New key file (saved)'; }
         } }, 'Generate…'))),
+    storage.isDesktop ? h('label', { class: 'field' }, h('span', null, 'YubiKey (challenge-response)'),
+      h('select', { onchange: (e) => (ykSlot = +e.target.value) },
+        [[0, 'Not used'], [1, 'Slot 1'], [2, 'Slot 2']].map(([v, l]) => h('option', { value: v, selected: v === ykSlot }, l)))) : null,
     err,
     h('div', { class: 'row end' }, h('button', { type: 'button', class: 'btn', onclick: closeModal }, 'Cancel'), h('button', { type: 'submit', class: 'btn primary' }, 'Change & save'))));
 }

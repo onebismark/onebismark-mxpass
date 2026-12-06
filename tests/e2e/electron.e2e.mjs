@@ -12,6 +12,7 @@ const app = await electron.launch({
   executablePath: `${ROOT}/node_modules/electron/dist/electron`,
   args: [ROOT, '--no-sandbox'],
   cwd: ROOT,
+  env: { ...process.env, MXPASS_YK_SIMULATE: '0123456789abcdef0123456789abcdef01234567' }, // test-only software YubiKey
 });
 // Replace native dialogs with fixed paths so the test is unattended.
 await app.evaluate(({ dialog }, out) => {
@@ -70,6 +71,39 @@ console.log('reopened with entry: ok');
 const head = (await readFile(OUT)).subarray(0, 8).toString('hex');
 console.log('kdbx magic:', head);
 if (!head.startsWith('03d9a29a67fb4bb5')) throw new Error('not a kdbx file');
+
+// YubiKey challenge-response (simulated key in the main process; real keys go through node-hid)
+await win.getByTitle('Menu', { exact: true }).click();
+await win.getByRole('button', { name: 'Close vault' }).click();
+await win.getByRole('button', { name: 'New', exact: true }).click();
+await pws.nth(0).fill('YK-Pass-2026!');
+await pws.nth(1).fill('YK-Pass-2026!');
+await win.locator('.modal .yk-field select').selectOption('2');
+await win.getByRole('button', { name: 'Create & save' }).click();
+await win.waitForSelector('.vault', { timeout: 20000 });
+await win.keyboard.press('Control+l');
+await win.waitForSelector('.unlock');
+if (await win.locator('.unlock .yk-field select').inputValue() !== '2') throw new Error('YubiKey slot not remembered');
+await win.locator('.unlock .pw-wrap input').fill('YK-Pass-2026!');
+await win.getByRole('button', { name: 'Unlock', exact: true }).click();
+await win.waitForSelector('.vault', { timeout: 20000 });
+await win.getByTitle('Menu', { exact: true }).click();
+await win.getByRole('button', { name: 'Close vault' }).click();
+await win.locator('.recent-open').first().click();
+await win.locator('.unlock .yk-field select').selectOption('0');
+await win.locator('.unlock .pw-wrap input').fill('YK-Pass-2026!');
+await win.getByRole('button', { name: 'Open vault' }).click();
+await win.waitForSelector('.unlock .error-text:has-text("Wrong master password")');
+await win.locator('.unlock .yk-field select').selectOption('2');
+await win.getByRole('button', { name: 'Open vault' }).click();
+await win.waitForSelector('.vault', { timeout: 20000 });
+const { openDatabase, makeCredentials } = await import('../../src/core/vault.js');
+const ykBytes = await readFile(OUT);
+let opened = true;
+try { await openDatabase(ykBytes.buffer.slice(ykBytes.byteOffset, ykBytes.byteOffset + ykBytes.length), makeCredentials('YK-Pass-2026!', null)); } catch { opened = false; }
+if (opened) throw new Error('YubiKey vault opened with the password alone');
+console.log('yubikey: create, lock/unlock, wrong without key, needs key on disk: ok');
+
 console.log('errors:', errors.length ? errors : 'none');
 await app.close();
 console.log(errors.length ? 'ELECTRON FAILED' : 'ELECTRON PASSED');

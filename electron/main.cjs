@@ -222,6 +222,68 @@ ipcMain.handle('mx:recentSetEnabled', (event, on) => {
   storeRecent();
 });
 
+// ---------- YubiKey (HMAC-SHA1 challenge-response) ----------
+// Only Yubico devices' OTP interface, and only 8-byte feature reports: the protocol itself runs in the
+// renderer (src/core/yubikey.js). Loaded lazily so the app starts without touching USB.
+let HID = null;
+const ykOpen = new Map(); // id -> HID.HID
+const YUBICO = 0x1050;
+function hid() {
+  if (!HID) HID = require('node-hid');
+  return HID;
+}
+function ykDevices() {
+  return hid().devices().filter((d) => d.vendorId === YUBICO && (
+    (d.usagePage === 1 && d.usage === 6) // Windows/macOS: keyboard collection = OTP interface
+    || (!d.usagePage && d.interface === 0))); // Linux hidraw: no usage info
+}
+// Tests only: a software YubiKey (never in packaged builds).
+let simKey = null;
+async function simulated() {
+  if (app.isPackaged || !process.env.MXPASS_YK_SIMULATE) return null;
+  if (!simKey) {
+    const { pathToFileURL } = require('node:url');
+    const yk = await import(pathToFileURL(path.join(__dirname, '../src/core/yubikey.js')).href);
+    simKey = yk.simulatedKey(Buffer.from(process.env.MXPASS_YK_SIMULATE, 'hex'));
+  }
+  return simKey;
+}
+ipcMain.handle('mx:yk:list', async (event) => {
+  if (!fromTrustedFrame(event)) throw new Error('blocked');
+  if (await simulated()) return [{ id: 'simulated', product: 'YubiKey (simulated)', serial: '0' }];
+  try {
+    return ykDevices().map((d) => ({ id: d.path, product: d.product || 'YubiKey', serial: d.serialNumber || '' }));
+  } catch { return []; }
+});
+function ykDev(id) {
+  if (typeof id !== 'string' || !ykDevices().some((d) => d.path === id)) throw new Error('YubiKey not found');
+  if (!ykOpen.has(id)) ykOpen.set(id, new (hid().HID)(id));
+  return ykOpen.get(id);
+}
+ipcMain.handle('mx:yk:send', async (event, id, report) => {
+  if (!fromTrustedFrame(event)) throw new Error('blocked');
+  const bytes = Buffer.from(report || []);
+  if (bytes.length !== 8) throw new Error('bad report');
+  const sim = await simulated();
+  if (sim) { await sim.send(new Uint8Array(bytes)); return true; }
+  try { ykDev(id).sendFeatureReport([0, ...bytes]); return true; } catch (e) { ykOpen.delete(id); throw new Error(`YubiKey: ${e.message}`); }
+});
+ipcMain.handle('mx:yk:get', async (event, id) => {
+  if (!fromTrustedFrame(event)) throw new Error('blocked');
+  const sim = await simulated();
+  if (sim) return sim.get();
+  try {
+    const r = Buffer.from(ykDev(id).getFeatureReport(0, 9));
+    return new Uint8Array(r.length === 9 ? r.subarray(1) : r.subarray(0, 8));
+  } catch (e) { ykOpen.delete(id); throw new Error(`YubiKey: ${e.message}`); }
+});
+ipcMain.handle('mx:yk:close', (event) => {
+  if (!fromTrustedFrame(event)) throw new Error('blocked');
+  for (const d of ykOpen.values()) try { d.close(); } catch { /* ignore */ }
+  ykOpen.clear();
+  return true;
+});
+
 ipcMain.handle('mx:openExternal', async (event, url) => {
   if (!fromTrustedFrame(event)) throw new Error('blocked');
   if (typeof url === 'string' && /^https?:\/\//i.test(url)) await shell.openExternal(url);

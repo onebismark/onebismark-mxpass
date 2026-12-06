@@ -380,4 +380,36 @@ await t('1Password .1pux: logins, sections, 2FA, documents with files', async ()
   assert.ok(d.tags.includes('Document'));
 });
 
+
+// ---------- YubiKey challenge-response ----------
+await t('YubiKey HMAC-SHA1 protocol (simulated key): vault needs the key, wrong key fails, touch, slot', async () => {
+  const yk = await import('../src/core/yubikey.js');
+  const secret = new Uint8Array(20).map((_, i) => i * 7 + 1);
+  const key = yk.simulatedKey(secret);
+  // protocol answer = HMAC-SHA1(secret, challenge) with KeePassXC padding stripped by the key
+  const challenge = new Uint8Array(32).map((_, i) => 200 - i);
+  const resp = await yk.challengeResponse(key, 2, challenge);
+  const want = new Uint8Array(nodeCrypto.createHmac('sha1', Buffer.from(secret)).update(Buffer.from(challenge)).digest());
+  assert.deepEqual([...resp], [...want]);
+  // a vault protected by password + YubiKey
+  const cr = (k, slot = 2) => (ch) => yk.challengeResponse(k, slot, new Uint8Array(ch));
+  const creds = makeCredentials('pw');
+  await creds.setChallengeResponse(cr(key));
+  const db = createDatabase('YK', creds, 'standard');
+  db.createEntry(db.getDefaultGroup()).fields.set('Title', 'needs key');
+  const bytes = await saveDatabase(db);
+  const ok = makeCredentials('pw'); await ok.setChallengeResponse(cr(yk.simulatedKey(secret)));
+  assert.equal(getField(entriesOf(await openDatabase(bytes, ok))[0], 'Title'), 'needs key');
+  await assert.rejects(openDatabase(bytes, makeCredentials('pw')));               // no key
+  const other = makeCredentials('pw'); await other.setChallengeResponse(cr(yk.simulatedKey(new Uint8Array(20).fill(9))));
+  await assert.rejects(openDatabase(bytes, other));                               // different key
+  await assert.rejects(yk.challengeResponse(yk.simulatedKey(secret), 1, challenge, { timeoutMs: 300 })); // slot 1 not set up
+  // touch-required slot
+  const touchy = yk.simulatedKey(secret, { requireTouch: true });
+  let asked = 0;
+  const r2 = await yk.challengeResponse(touchy, 2, challenge, { onTouch: () => { asked++; setTimeout(() => touchy.touch(), 50); } });
+  assert.equal(asked, 1);
+  assert.deepEqual([...r2], [...want]);
+});
+
 console.log(`\n${pass} tests passed`);

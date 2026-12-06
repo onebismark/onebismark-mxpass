@@ -93,6 +93,18 @@ channel?.addEventListener('message', ({ data }) => {
 const announce = (t, key) => channel?.postMessage({ t, key, tab: TAB });
 
 // ---------- open screen ----------
+/** YubiKey slot remembered for a vault on this computer (0 = none). */
+function ykMemory(key) {
+  try { return JSON.parse(localStorage.getItem('mxpass.yk') || '{}')[key] || 0; } catch { return 0; }
+}
+/** "YubiKey: not used / slot 1 / slot 2" (desktop apps). */
+function ykSelect(value, onChange) {
+  return h('label', { class: 'field yk-field' }, h('span', null, 'YubiKey (challenge-response)'),
+    h('select', { onchange: (e) => onChange(+e.target.value) },
+      [[0, 'Not used'], [1, 'Slot 1'], [2, 'Slot 2']].map(([v, l]) => h('option', { value: v, selected: v === value }, l))),
+    h('small', { class: 'muted' }, 'HMAC-SHA1 challenge-response, compatible with KeePassXC and KeeWeb.'));
+}
+
 /** Top row of the start and unlock screens: "All tools" (on lordbismark.me) and the theme switch. */
 function welcomeBar() {
   return h('div', { class: 'welcome-bar' },
@@ -294,15 +306,29 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
     toast('Key file forgotten on this device');
   } }, 'Forget');
   const err = h('p', { class: 'error-text' });
+  const info = h('p', { class: 'note small', hidden: true });
   const btn = h('button', { type: 'submit', class: 'btn primary big wide' }, icon('unlock'), h('span', null, fromLock ? 'Unlock' : 'Open vault'));
   const others = S.files.length > 0;
+  // YubiKey (desktop apps): which slot, remembered per vault on this computer
+  let ykSlot = fromLock ? lockedFile.ykSlot || 0 : ykMemory(key);
+  const ykRow = storage.isDesktop && !legacy ? ykSelect(ykSlot, (v) => (ykSlot = v)) : null;
+  async function credentialsFor(pw, kf) {
+    const c = makeCredentials(pw, kf);
+    if (ykSlot) {
+      const yk = await import('./platform/yubikey-host.js');
+      await c.setChallengeResponse(yk.challengeFn(ykSlot, { onTouch: () => { info.hidden = false; info.textContent = 'Touch your YubiKey (it\'s blinking).'; } }));
+    }
+    return c;
+  }
   const submit = (e) => {
     e.preventDefault();
     return openWith(async () => {
       const db = legacy
         ? await convertKdb(data, pwEl.value, keyFile, name.replace(/\.kdb$/i, ''))
-        : await ready().then(() => openDatabase(data, makeCredentials(pwEl.value, keyFile)));
+        : await ready().then(async () => openDatabase(data, await credentialsFor(pwEl.value, keyFile)));
       pwEl.value = '';
+      info.hidden = true;
+      if (!legacy) import('./platform/yubikey-host.js').then((y) => y.rememberSlot(key, ykSlot)).catch(() => {});
       if (keyFile && rememberKey && S.settings.rememberKeyFiles) device.rememberKeyFile(key, keyName, keyFile).catch(() => {});
       return db;
     });
@@ -336,6 +362,7 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
       const db = await getDb();
       S.lastActivity = Date.now();
       if (fromLock) {
+        lockedFile.ykSlot = ykSlot;
         lockedFile.db = db;
         lockedFile.lockedBlob = null;
         setActiveFile(lockedFile);
@@ -348,7 +375,7 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
         if (!legacy && !h2 && device.supported && (S.settings.cacheOpened || storage.backend === 'download')) h2 = { device: device.cacheIdFor(key), name };
         const rec = newFileRec({
           db, name: legacy ? name.replace(/\.kdb$/i, '.kdbx') : name, handle: h2, mtime, readOnly, dirty: legacy,
-          convertedFrom: legacy ? name : null, key,
+          convertedFrom: legacy ? name : null, key, ykSlot: legacy ? 0 : ykSlot,
         });
         addFile(rec);
         afterOpen(rec, data);
@@ -357,7 +384,8 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
       }
     } catch (ex) {
       const code = ex?.code || '';
-      if (code !== 'cancelled') err.textContent = code === 'InvalidKey' ? 'Wrong master password or key file.' : `Could not open: ${ex.message || ex}`;
+      info.hidden = true;
+      if (code !== 'cancelled') err.textContent = code === 'InvalidKey' ? `Wrong master password${ykSlot ? ', key file or YubiKey' : ' or key file'}.` : code === 'no-yubikey' || code === 'timeout' ? ex.message : `Could not open: ${ex.message || ex}`;
       button.disabled = false;
       button.lastChild.textContent = label;
       if (button === btn) pwEl.select();
@@ -386,8 +414,10 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
             },
           }, icon('key', 15), 'Key file…')),
         S.settings.rememberKeyFiles ? h('label', { class: 'check small' }, h('input', { type: 'checkbox', checked: rememberKey, onchange: (e) => (rememberKey = e.target.checked) }), 'Remember the key file on this device') : null,
+        ykRow,
         autoLockSelect(),
         fromLock || legacy ? null : h('label', { class: 'check small' }, h('input', { type: 'checkbox', onchange: (e) => (readOnly = e.target.checked) }), 'Open read-only (no changes can be saved)'),
+        info,
         err,
         btn,
         h('button', {
@@ -412,7 +442,7 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
 
 // ---------- create (new, or from an imported XML/CSV) ----------
 function createFlow({ name: initialName = 'My Vault', importFile = null } = {}) {
-  let name = initialName, pw = '', pw2 = '', keyMode = 'none', keyFile = null, preset = 'standard';
+  let name = initialName, pw = '', pw2 = '', keyMode = 'none', keyFile = null, preset = 'standard', ykSlot = 0;
   const canPickFile = storage.backend !== 'download';
   let target = canPickFile ? 'file' : 'device';
   const meter = strengthMeter();
@@ -434,7 +464,12 @@ function createFlow({ name: initialName = 'My Vault', importFile = null } = {}) 
       }
       if (keyMode === 'existing' && !keyFile) return (err.textContent = 'Choose a key file first.');
       await ready();
-      const db = createDatabase(name.trim() || 'My Vault', makeCredentials(pw, keyMode === 'none' ? null : keyFile), preset, { defaultGroups: !importFile });
+      const creds = makeCredentials(pw, keyMode === 'none' ? null : keyFile);
+      if (ykSlot) {
+        const yk = await import('./platform/yubikey-host.js');
+        await creds.setChallengeResponse(yk.challengeFn(ykSlot, { onTouch: () => toast('Touch your YubiKey (it\'s blinking)') }));
+      }
+      const db = createDatabase(name.trim() || 'My Vault', creds, preset, { defaultGroups: !importFile });
       let imported = 0;
       if (importFile) {
         const io = await import('./core/io.js');
@@ -455,8 +490,9 @@ function createFlow({ name: initialName = 'My Vault', importFile = null } = {}) 
       }
       const rec = newFileRec({
         db, name: storage.handleName(handle, fname), handle: handle && !handle.download ? handle : null, dirty: !handle,
-        mtime,
+        mtime, ykSlot,
       });
+      if (ykSlot) import('./platform/yubikey-host.js').then((y) => y.rememberSlot(rec.key, ykSlot)).catch(() => {});
       rec.key = storage.handleKey(rec.handle, rec.name);
       addFile(rec);
       afterOpen(rec, blob);
@@ -490,6 +526,7 @@ function createFlow({ name: initialName = 'My Vault', importFile = null } = {}) 
       } },
         canPickFile ? h('option', { value: 'file', selected: target === 'file' }, 'A file I choose (.kdbx)') : null,
         device.supported ? h('option', { value: 'device', selected: target === 'device' }, 'This device (encrypted in browser storage)') : null)),
+    storage.isDesktop ? ykSelect(0, (v) => (ykSlot = v)) : null,
     h('label', { class: 'field' }, h('span', null, 'Key file (optional second factor)'),
       h('select', { onchange: async (e) => {
         keyMode = e.target.value;
@@ -597,7 +634,7 @@ async function snapshotSession() {
       snapAgain = false;
       sessionFresh = false;
       await session.store({
-        files: unlockedFiles().filter((f) => !f.demo).map((f) => ({ db: f.db, meta: { fileName: f.name, readOnly: f.readOnly, dirty: f.dirty, convertedFrom: f.convertedFrom, mtime: f.mtime, key: f.key, active: f === S.file, handleObj: f.handle } })),
+        files: unlockedFiles().filter((f) => !f.demo).map((f) => ({ db: f.db, meta: { fileName: f.name, readOnly: f.readOnly, dirty: f.dirty, convertedFrom: f.convertedFrom, mtime: f.mtime, key: f.key, active: f === S.file, handleObj: f.handle, ykSlot: f.ykSlot || 0 } })),
         expiresAt: session.expiryFrom(S.lastActivity, S.settings.autoLockMin),
       });
       sessionFresh = !snapAgain;
@@ -635,7 +672,7 @@ async function tryRestore() {
   try {
     let active = null;
     for (const { db, meta: m = {}, handle } of saved) {
-      const rec = newFileRec({ db, name: m.fileName || 'vault.kdbx', handle: handle ?? null, readOnly: !!m.readOnly, dirty: !!m.dirty, convertedFrom: m.convertedFrom || null, mtime: m.mtime ?? null, key: m.key || storage.handleKey(handle, m.fileName) });
+      const rec = newFileRec({ db, name: m.fileName || 'vault.kdbx', handle: handle ?? null, readOnly: !!m.readOnly, dirty: !!m.dirty, convertedFrom: m.convertedFrom || null, mtime: m.mtime ?? null, key: m.key || storage.handleKey(handle, m.fileName), ykSlot: m.ykSlot || 0 });
       S.files.push(rec);
       if (m.active) active = rec;
     }
