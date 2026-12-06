@@ -126,6 +126,8 @@ export async function restore() {
       const db = await kdbxweb.Kdbx.loadXml(p.xml, credentials);
       // Re-apply the file's own encryption settings (loading from XML resets them to weak defaults).
       if (p.security) setSecurity(db, p.security);
+      // A vault protected by a YubiKey keeps needing it to save (desktop apps).
+      if (p.meta?.ykSlot) await import('./yubikey-host.js').then((y) => credentials.setChallengeResponse(y.challengeFn(p.meta.ykSlot))).catch(() => {});
       out.push({ db, meta: p.meta, handle: rec.handles?.[i] ?? null });
     }
     return out;

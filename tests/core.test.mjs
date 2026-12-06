@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {
   createDatabase, openDatabase, saveDatabase, makeCredentials, generateKeyFile,
-  getField, setField, changeMasterKey, recycleBin, isInRecycleBin, kdbxweb,
+  getField, setField, changeMasterKey, recycleBin, isInRecycleBin, kdbxweb, isProtected,
 } from '../src/core/vault.js';
 import { otpCode, parseOtp, entryOtp, toOtpUri, nextHotp } from '../src/core/otp.js';
 import { generatePassphrase, passphraseEntropyBits, ensureWords } from '../src/core/generator.js';
@@ -229,7 +229,7 @@ await t('CSV parsing + import mapping (Chrome, Bitwarden, KeePassXC)', async () 
   const g = [...db.getDefaultGroup().allEntries()].find((x) => getField(x, 'Title') === 'Gmail');
   assert.equal(g.parentGroup.name, 'Mail');
   assert.ok(entryOtp(g));
-  assert.throws(() => io.previewImport('x.csv', new TextEncoder().encode('foo,bar\n1,2\n')));
+  await assert.rejects(io.previewImport('x.csv', new TextEncoder().encode('foo,bar\n1,2\n')));
 });
 
 await t('KeePass XML export → import keeps groups, fields and attachments', async () => {
@@ -245,6 +245,199 @@ await t('KeePass XML export → import keeps groups, fields and attachments', as
   const csv = io.exportCsv(dst);
   assert.match(csv, /"GitHub","demo@example.com"/);
   assert.match(io.exportHtml(dst, 'Demo'), /<table>/);
+});
+
+
+// ---------- more importers ----------
+const nodeCrypto = await import('node:crypto');
+const zlib = await import('node:zlib');
+const entriesOf = (db) => [...db.getDefaultGroup().allEntries()];
+const byTitle = (db, t) => entriesOf(db).find((x) => getField(x, 'Title') === t);
+const freshDb = () => createDatabase('I', makeCredentials('x'), 'standard', { defaultGroups: false });
+
+await t('Proton Pass and Apple Passwords CSV', async () => {
+  const io = await import('../src/core/io.js');
+  const db = freshDb();
+  const proton = 'type,name,url,email,username,password,note,totp,createTime,modifyTime,vault\nlogin,Shop,https://shop.example,me@mail.example,shopper,pw-1,hi,otpauth://totp/x?secret=JBSWY3DPEHPK3PXP,1700000000,1700000000,Personal\n';
+  await io.importInto(db, 'proton.csv', new TextEncoder().encode(proton));
+  const e = byTitle(db, 'Shop');
+  assert.equal(getField(e, 'UserName'), 'shopper');
+  assert.equal(getField(e, 'email'), 'me@mail.example');
+  assert.equal(e.parentGroup.name, 'Personal');
+  assert.ok(entryOtp(e));
+  const apple = 'Title,URL,Username,Password,Notes,OTPAuth\nBank (bank.example: me),https://bank.example/,me,pw-2,,otpauth://totp/Bank?secret=JBSWY3DPEHPK3PXP\n';
+  await io.importInto(db, 'Passwords.csv', new TextEncoder().encode(apple));
+  const a = byTitle(db, 'Bank (bank.example: me)');
+  assert.equal(getField(a, 'Password'), 'pw-2');
+  assert.ok(entryOtp(a));
+});
+
+const bwPlain = {
+  encrypted: false,
+  folders: [{ id: 'f1', name: 'Work' }],
+  items: [
+    { id: 'i1', folderId: 'f1', type: 1, name: 'Git', notes: 'n', favorite: true, fields: [{ name: 'Recovery', value: 'abc', type: 1 }, { name: 'Team', value: 'core', type: 0 }],
+      login: { uris: [{ uri: 'https://git.example' }, { uri: 'https://git2.example' }], username: 'dev', password: 'pw-git', totp: 'JBSWY3DPEHPK3PXP' } },
+    { id: 'i2', folderId: null, type: 3, name: 'Visa', card: { cardholderName: 'A B', brand: 'Visa', number: '4111111111111111', expMonth: '4', expYear: '2030', code: '321' } },
+    { id: 'i3', type: 2, name: 'Note', notes: 'secret note', secureNote: { type: 0 } },
+  ],
+};
+function bwEncrypt(plain, password, { kdfType = 0, salt = 'c2FsdHNhbHQ=', iterations = 600000, memory = 64, parallelism = 4 } = {}) {
+  return (async () => {
+    let key;
+    if (kdfType === 1) {
+      const { argon2id } = await import('hash-wasm');
+      key = await argon2id({ password, salt: nodeCrypto.createHash('sha256').update(salt).digest(), iterations, memorySize: memory * 1024, parallelism, hashLength: 32, outputType: 'binary' });
+    } else key = nodeCrypto.pbkdf2Sync(password, salt, iterations, 32, 'sha256');
+    const enc = nodeCrypto.createHmac('sha256', key).update(Buffer.from('enc\x01')).digest();
+    const mac = nodeCrypto.createHmac('sha256', key).update(Buffer.from('mac\x01')).digest();
+    const encStr = (text) => {
+      const iv = nodeCrypto.randomBytes(16);
+      const c = nodeCrypto.createCipheriv('aes-256-cbc', enc, iv);
+      const ct = Buffer.concat([c.update(text, 'utf8'), c.final()]);
+      const m = nodeCrypto.createHmac('sha256', mac).update(Buffer.concat([iv, ct])).digest();
+      return `2.${iv.toString('base64')}|${ct.toString('base64')}|${m.toString('base64')}`;
+    };
+    return { encrypted: true, passwordProtected: true, salt, kdfType, kdfIterations: iterations, kdfMemory: kdfType === 1 ? memory : undefined, kdfParallelism: kdfType === 1 ? parallelism : undefined,
+      encKeyValidation_DO_NOT_EDIT: encStr(nodeCrypto.randomUUID()), data: encStr(JSON.stringify(plain)) };
+  })();
+}
+
+await t('Bitwarden JSON: logins, folders, cards, hidden fields, extra URLs, 2FA', async () => {
+  const io = await import('../src/core/io.js');
+  const db = freshDb();
+  const data = new TextEncoder().encode(JSON.stringify(bwPlain));
+  const pv = await io.previewImport('bitwarden_export.json', data);
+  assert.equal(pv.kind, 'bitwarden'); assert.equal(pv.count, 3);
+  assert.equal(await io.importInto(db, 'bitwarden_export.json', data, undefined, pv.prepared), 3);
+  const g = byTitle(db, 'Git');
+  assert.equal(g.parentGroup.name, 'Work');
+  assert.equal(getField(g, 'Password'), 'pw-git');
+  assert.equal(getField(g, 'URL 2'), 'https://git2.example');
+  assert.equal(getField(g, 'Recovery'), 'abc'); assert.ok(isProtected(g, 'Recovery'));
+  assert.ok(entryOtp(g));
+  const v = byTitle(db, 'Visa');
+  assert.equal(getField(v, 'Card number'), '4111111111111111'); assert.ok(isProtected(v, 'CVV'));
+  assert.equal(getField(v, 'Expiry date'), '04/2030');
+  assert.equal(getField(byTitle(db, 'Note'), 'Notes'), 'secret note');
+});
+
+await t('Bitwarden password-protected export (PBKDF2 and Argon2id), wrong password rejected', async () => {
+  const io = await import('../src/core/io.js');
+  for (const opts of [{ kdfType: 0, iterations: 5000 }, { kdfType: 1, iterations: 2, memory: 16, parallelism: 2 }]) {
+    const data = new TextEncoder().encode(JSON.stringify(await bwEncrypt(bwPlain, 'export-pass', opts)));
+    assert.equal((await io.previewImport('enc.json', data)).needsPassword, true);
+    await assert.rejects(io.previewImport('enc.json', data, { password: 'nope' }), (e) => e.code === 'BadPassword');
+    const pv = await io.previewImport('enc.json', data, { password: 'export-pass' });
+    assert.equal(pv.count, 3);
+    const db = freshDb();
+    await io.importInto(db, 'enc.json', data, undefined, pv.prepared);
+    assert.equal(getField(byTitle(db, 'Git'), 'UserName'), 'dev');
+  }
+});
+
+function zip(files) {
+  const parts = [], central = [];
+  let off = 0;
+  for (const [name, content, deflate] of files) {
+    const nb = Buffer.from(name), raw = Buffer.from(content);
+    const data = deflate ? zlib.deflateRawSync(raw) : raw;
+    const crc = zlib.crc32 ? zlib.crc32(raw) : 0;
+    const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(deflate ? 8 : 0, 8);
+    lh.writeUInt32LE(crc, 14); lh.writeUInt32LE(data.length, 18); lh.writeUInt32LE(raw.length, 22); lh.writeUInt16LE(nb.length, 26);
+    const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(deflate ? 8 : 0, 10);
+    ch.writeUInt32LE(crc, 16); ch.writeUInt32LE(data.length, 20); ch.writeUInt32LE(raw.length, 24); ch.writeUInt16LE(nb.length, 28); ch.writeUInt32LE(off, 42);
+    parts.push(lh, nb, data); central.push(ch, nb);
+    off += 30 + nb.length + data.length;
+  }
+  const cd = Buffer.concat(central);
+  const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10); end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(off, 16);
+  return new Uint8Array(Buffer.concat([...parts, cd, end]));
+}
+
+await t('1Password .1pux: logins, sections, 2FA, documents with files', async () => {
+  const io = await import('../src/core/io.js');
+  const exportData = { accounts: [{ attrs: { name: 'Me' }, vaults: [{ attrs: { name: 'Private' }, items: [
+    { uuid: 'a', categoryUuid: '001', createdAt: 1700000000, updatedAt: 1700000500, overview: { title: 'Mail', url: 'https://mail.example', urls: [{ url: 'https://mail.example' }], tags: ['personal'] },
+      details: { loginFields: [{ designation: 'username', value: 'me', fieldType: 'T' }, { designation: 'password', value: 'pw-mail', fieldType: 'P' }], notesPlain: 'hello',
+        sections: [{ title: 'Security', fields: [{ title: 'one-time password', value: { totp: 'otpauth://totp/Mail?secret=JBSWY3DPEHPK3PXP' } }, { title: 'PIN', value: { concealed: '4321' } }] }] } },
+    { uuid: 'b', categoryUuid: '006', overview: { title: 'Passport scan' }, details: { documentAttributes: { fileName: 'passport.txt', documentId: 'doc1' } } },
+    { uuid: 'c', categoryUuid: '001', state: 'archived', overview: { title: 'Old' }, details: {} },
+  ] }] }] };
+  const bytes = zip([['export.attributes', '{"version":3}', false], ['export.data', JSON.stringify(exportData), true], ['files/doc1__passport.txt', 'PASSPORT-123', true]]);
+  const pv = await io.previewImport('export.1pux', bytes);
+  assert.equal(pv.kind, '1pux'); assert.equal(pv.count, 2);
+  const db = freshDb();
+  await io.importInto(db, 'export.1pux', bytes, undefined, pv.prepared);
+  const m = byTitle(db, 'Mail');
+  assert.equal(m.parentGroup.name, 'Private');
+  assert.equal(getField(m, 'Password'), 'pw-mail');
+  assert.equal(getField(m, 'Security · PIN'), '4321'); assert.ok(isProtected(m, 'Security · PIN'));
+  assert.ok(entryOtp(m));
+  assert.deepEqual(m.tags, ['personal']);
+  const d = byTitle(db, 'Passport scan');
+  assert.equal(new TextDecoder().decode(binaryBytes(d.binaries.get('passport.txt'))), 'PASSPORT-123');
+  assert.ok(d.tags.includes('Document'));
+});
+
+
+// ---------- YubiKey challenge-response ----------
+await t('YubiKey HMAC-SHA1 protocol (simulated key): vault needs the key, wrong key fails, touch, slot', async () => {
+  const yk = await import('../src/core/yubikey.js');
+  const secret = new Uint8Array(20).map((_, i) => i * 7 + 1);
+  const key = yk.simulatedKey(secret);
+  // protocol answer = HMAC-SHA1(secret, challenge) with KeePassXC padding stripped by the key
+  const challenge = new Uint8Array(32).map((_, i) => 200 - i);
+  const resp = await yk.challengeResponse(key, 2, challenge);
+  const want = new Uint8Array(nodeCrypto.createHmac('sha1', Buffer.from(secret)).update(Buffer.from(challenge)).digest());
+  assert.deepEqual([...resp], [...want]);
+  // a vault protected by password + YubiKey
+  const cr = (k, slot = 2) => (ch) => yk.challengeResponse(k, slot, new Uint8Array(ch));
+  const creds = makeCredentials('pw');
+  await creds.setChallengeResponse(cr(key));
+  const db = createDatabase('YK', creds, 'standard');
+  db.createEntry(db.getDefaultGroup()).fields.set('Title', 'needs key');
+  const bytes = await saveDatabase(db);
+  const ok = makeCredentials('pw'); await ok.setChallengeResponse(cr(yk.simulatedKey(secret)));
+  assert.equal(getField(entriesOf(await openDatabase(bytes, ok))[0], 'Title'), 'needs key');
+  await assert.rejects(openDatabase(bytes, makeCredentials('pw')));               // no key
+  const other = makeCredentials('pw'); await other.setChallengeResponse(cr(yk.simulatedKey(new Uint8Array(20).fill(9))));
+  await assert.rejects(openDatabase(bytes, other));                               // different key
+  await assert.rejects(yk.challengeResponse(yk.simulatedKey(secret), 1, challenge, { timeoutMs: 300 })); // slot 1 not set up
+  // touch-required slot
+  const touchy = yk.simulatedKey(secret, { requireTouch: true });
+  let asked = 0;
+  const r2 = await yk.challengeResponse(touchy, 2, challenge, { onTouch: () => { asked++; setTimeout(() => touchy.touch(), 50); } });
+  assert.equal(asked, 1);
+  assert.deepEqual([...r2], [...want]);
+});
+
+await t('android autofill index: hosts, app links, recycle bin skipped', async () => {
+  const { buildIndex } = await import('../src/platform/android-extra.js');
+  const V = await import('../src/core/vault.js');
+  const db = createDatabase('Idx', makeCredentials('x'));
+  db.meta.recycleBinEnabled = true;
+  const root = db.getDefaultGroup();
+  const add = (title, user, pass, url, extra = {}) => {
+    const e = db.createEntry(root);
+    setField(e, 'Title', title); setField(e, 'UserName', user); setField(e, 'Password', pass); setField(e, 'URL', url);
+    for (const [k, v] of Object.entries(extra)) setField(e, k, v);
+    return e;
+  };
+  add('GitHub', 'me', 'gh-pass', 'https://github.com/login');
+  add('Bank app', 'acct', 'bank-pass', 'androidapp://com.bank.app', { AndroidApp1: 'com.bank.other', KP2A_URL_1: 'bank.example.com' });
+  add('No login', '', '', 'https://nothing.example');
+  const gone = add('Deleted', 'x', 'y', 'https://deleted.example');
+  db.remove(gone);
+  const out = buildIndex([{ key: 'k1', db }], V);
+  assert.deepEqual(out.map((e) => e.title).sort(), ['Bank app', 'GitHub']);
+  const gh = out.find((e) => e.title === 'GitHub');
+  assert.deepEqual(gh.hosts, ['github.com']);
+  assert.equal(gh.pass, 'gh-pass');
+  assert.ok(gh.id.startsWith('k1|'));
+  const bank = out.find((e) => e.title === 'Bank app');
+  assert.deepEqual(bank.apps.sort(), ['com.bank.app', 'com.bank.other']);
+  assert.deepEqual(bank.hosts, ['bank.example.com']);
 });
 
 console.log(`\n${pass} tests passed`);

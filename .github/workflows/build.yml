@@ -27,6 +27,33 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: MXPass-web, path: 'MXPass-web-*.zip' }
 
+  # End-to-end tests in a real Chrome: cloud (fake Dropbox/WebDAV), fingerprint unlock (virtual
+  # authenticator), breach check (fake API), offline mode, phones and 10 screen sizes, imports,
+  # emergency kit, older feature suites, and the Electron app. Screenshots are uploaded as an artifact.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - name: KeePassXC (cross-checks that its CLI reads MXPass files)
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends keepassxc
+      - run: npm ci
+      - name: Electron binary (for the Electron app test)
+        run: node node_modules/electron/install.js
+      - run: npm run build
+      - name: End-to-end tests
+        run: xvfb-run -a npm run test:e2e
+        env:
+          MX_E2E_ELECTRON: '1'
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-results
+          path: test-results/
+          retention-days: 14
+
   electron-windows:
     needs: test-web
     runs-on: windows-latest
@@ -65,9 +92,78 @@ jobs:
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/msi/*.msi
 
+  # Android app (Tauri 2): files via the Storage Access Framework, autofill service, fingerprint
+  # unlock (src-tauri/plugins/mxandroid). The Android project is generated fresh on every run.
+  # Signing: set the repo secrets ANDROID_KEYSTORE_BASE64 + ANDROID_KEYSTORE_PASSWORD (+ ANDROID_KEY_ALIAS)
+  # to sign with your own key, so new builds install over old ones. Without them the APK is signed
+  # with a throwaway key (fine for testing; uninstall before installing a build signed differently).
+  android:
+    needs: test-web
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 17 }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: 'aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android' }
+      - uses: swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - run: npm ci
+      - name: Generate the Android project
+        run: |
+          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          npx tauri android init --ci
+          npx tauri icon public/icon-512.png
+      - name: Build APK
+        run: npx tauri android build --apk --ci --target aarch64 armv7 x86_64
+      - name: Sign APK
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -e
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          APK=$(find src-tauri/gen/android/app/build/outputs/apk -name '*release*.apk' | head -1)
+          echo "Built: $APK"
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > release.jks
+            ALIAS="${KS_ALIAS:-mxpass}"
+          else
+            echo "::warning::No signing key secret set; signing with a throwaway test key."
+            KS_PASS=throwaway-$RANDOM$RANDOM
+            ALIAS=mxpass
+            keytool -genkeypair -keystore release.jks -storepass "$KS_PASS" -keypass "$KS_PASS" -alias "$ALIAS" \
+              -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=MXPass test build, O=Markmix Digital"
+          fi
+          "$BT/zipalign" -f -p 4 "$APK" aligned.apk
+          "$BT/apksigner" sign --ks release.jks --ks-pass "pass:$KS_PASS" --ks-key-alias "$ALIAS" --out "MXPass-Android-${{ github.sha }}.apk" aligned.apk
+          "$BT/apksigner" verify --print-certs "MXPass-Android-${{ github.sha }}.apk" | head -3
+          # The APK must declare the autofill service and the fill picker, and ship the app
+          # (Tauri compiles the web app into the native library).
+          OUT="MXPass-Android-${{ github.sha }}.apk"
+          MAN=$("$BT/aapt2" dump xmltree --file AndroidManifest.xml "$OUT")
+          need() { echo "$2" | grep -q "$1" || { echo "::error::APK check failed: $1 missing"; exit 1; }; }
+          need 'digital.markmix.mxandroid.MxAutofillService' "$MAN"
+          need 'android.permission.BIND_AUTOFILL_SERVICE' "$MAN"
+          need 'digital.markmix.mxandroid.AutofillPickActivity' "$MAN"
+          need 'lib/arm64-v8a/.*\.so' "$(unzip -l "$OUT")"
+          echo "APK checks passed: autofill service, fill picker and app files present"
+          rm -f release.jks
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MXPass-Android
+          path: MXPass-Android-*.apk
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [electron-windows, tauri-windows]
+    needs: [electron-windows, tauri-windows, android, e2e]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

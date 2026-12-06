@@ -1,4 +1,5 @@
 import { h, clear, icon, logo } from './dom.js';
+import { t, LANGS } from '../i18n/i18n.js';
 import {
   S, actions, VERSION, modal, closeModal, confirmBox, toast, copy, passwordInput, strengthMeter, put,
   fmtDate, storeSettings, applyTheme, glyph, customIconUrl, itemIcon,
@@ -9,7 +10,7 @@ import {
 } from '../core/vault.js';
 import { SETS, DEFAULT_PW_OPTS, DEFAULT_PHRASE_OPTS, generatePassword, generatePassphrase, poolEntropyBits, passphraseEntropyBits, ensureWords, BUILTIN_PRESETS, generatePronounceable, generateHex, generateMac, generatePin } from '../core/generator.js';
 import * as device from '../platform/devicestore.js';
-import { AUTOLOCK_CHOICES, clampAutoLock, applyFontSize, humanSize, unlockedFiles, download as downloadBlob } from './common.js';
+import { AUTOLOCK_CHOICES, clampAutoLock, applyFontSize, humanSize, unlockedFiles, download as downloadBlob, previewWithPassword } from './common.js';
 import { auditVault } from '../core/health.js';
 import { parseOtp, toOtpUri, randomSecret } from '../core/otp.js';
 import { STANDARD_ICONS, GLYPHS } from '../core/icons.js';
@@ -18,6 +19,7 @@ import { isKdb, convertKdb, sniffFile } from '../core/kdb-detect.js';
 import * as storage from '../platform/storage.js';
 import * as recent from '../platform/recent.js';
 import * as offline from '../platform/offline.js';
+import { isAndroidApp } from '../platform/android.js';
 
 // ---------- password / passphrase generator ----------
 export async function generatorModal(onUse) {
@@ -44,14 +46,14 @@ export async function generatorModal(onUse) {
     } catch (x) {
       current = '';
       // The word list loads on demand; show the dialog straight away and fill in once it's ready.
-      if (mode === 'passphrase') { out.textContent = 'Loading word list…'; ensureWords().then(() => { if (mode === 'passphrase') regen(); }, () => { out.textContent = 'Word list unavailable'; }); }
-      else out.textContent = x.message;
+      if (mode === 'passphrase') { out.textContent = t('Loading word list…'); ensureWords().then(() => { if (mode === 'passphrase') regen(); }, () => { out.textContent = t('Word list unavailable'); }); }
+      else out.textContent = t(x.message);
       return;
     }
     out.textContent = current;
     const b = mode === 'password' ? poolEntropyBits(o) : mode === 'passphrase' ? passphraseEntropyBits(p)
       : mode === 'pin' ? Math.round(len * Math.log2(10)) : mode === 'hex' ? len * 4 : mode === 'mac' ? 46 : Math.round(len * 4.2);
-    bits.textContent = `~${b} bits of entropy`;
+    bits.textContent = t(`~${b} bits of entropy`);
     persist();
   };
   const applyPreset = (pr) => {
@@ -81,7 +83,7 @@ export async function generatorModal(onUse) {
       const lenLabel = h('span', null, `Length: ${o.length}`);
       put(opts,
         h('label', { class: 'field' }, lenLabel,
-          h('input', { type: 'range', min: 4, max: 128, value: o.length, oninput: (e) => { o.length = +e.target.value; lenLabel.textContent = `Length: ${o.length}`; regen(); } })),
+          h('input', { type: 'range', min: 4, max: 128, value: o.length, oninput: (e) => { o.length = +e.target.value; lenLabel.textContent = t(`Length: ${o.length}`); regen(); } })),
         h('div', { class: 'checks' }, Object.entries(SETS).map(([k, v]) =>
           h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: o[k], onchange: (e) => { o[k] = e.target.checked; regen(); } }), v.label))),
         h('div', { class: 'checks' },
@@ -94,7 +96,7 @@ export async function generatorModal(onUse) {
       const wl = h('span', null, `Words: ${p.words}`);
       put(opts,
         h('label', { class: 'field' }, wl,
-          h('input', { type: 'range', min: 3, max: 12, value: p.words, oninput: (e) => { p.words = +e.target.value; wl.textContent = `Words: ${p.words}`; regen(); } })),
+          h('input', { type: 'range', min: 3, max: 12, value: p.words, oninput: (e) => { p.words = +e.target.value; wl.textContent = t(`Words: ${p.words}`); regen(); } })),
         h('div', { class: 'grid2' },
           h('label', { class: 'field' }, h('span', null, 'Separator'), h('input', { value: p.separator, maxlength: 3, oninput: (e) => { p.separator = e.target.value; regen(); } })),
           h('label', { class: 'field' }, h('span', null, 'Case'),
@@ -106,7 +108,7 @@ export async function generatorModal(onUse) {
       const max = mode === 'pin' ? 12 : mode === 'hex' ? 128 : 64;
       const ll = h('span', null, `Length: ${len}`);
       put(opts, h('label', { class: 'field' }, ll,
-        h('input', { type: 'range', min: 4, max, value: Math.min(len, max), oninput: (e) => { len = +e.target.value; ll.textContent = `Length: ${len}`; regen(); } })));
+        h('input', { type: 'range', min: 4, max, value: Math.min(len, max), oninput: (e) => { len = +e.target.value; ll.textContent = t(`Length: ${len}`); regen(); } })));
     }
   };
   modal('Generator', h('div', { class: 'stack' },
@@ -139,7 +141,43 @@ export function healthModal() {
     section('Reused', r.reused.map((x) => item(x.entry, `used ${x.count}×`)), 'If one site is breached, the others are exposed too.'),
     section('Empty', r.empty.map((e) => item(e, 'no password')), 'Entries without a password.'),
     section('Old', r.old.map((e) => item(e, `last changed ${fmtDate(e.times.lastModTime)}`)), 'Not changed in over a year.'),
+    breachSection(item),
     !r.weak.length && !r.reused.length && !r.empty.length ? h('p', { class: 'ok-text' }, 'No weak or reused passwords found.') : null), { wide: true });
+}
+
+/** Password health → optional check against known data breaches (Have I Been Pwned, k-anonymity). */
+function breachSection(item) {
+  const box = h('div', { class: 'health-sec' }, h('h3', null, 'Data breaches'));
+  const on = !!S.settings.breachCheck && !window.mxpassNative && !window.__TAURI__;
+  if (!on) {
+    put(box, h('p', { class: 'muted small' }, window.mxpassNative || window.__TAURI__
+      ? 'The breach check is available in the web version of MXPass.'
+      : 'Optional: check whether any of your passwords appeared in a known data breach. Turn it on in Settings → Online features. Your passwords never leave this device.'),
+    window.mxpassNative || window.__TAURI__ ? null : h('button', { class: 'btn small', onclick: () => { closeModal(); settingsModal(); } }, 'Open Settings'));
+    return box;
+  }
+  const out = h('div', { class: 'stack' });
+  const btn = h('button', { class: 'btn small', onclick: async () => {
+    btn.disabled = true;
+    clear(out);
+    const progress = h('p', { class: 'muted small' }, 'Hashing passwords on this device…');
+    put(out, progress);
+    try {
+      const { checkBreaches } = await import('../core/breach.js');
+      const found = await checkBreaches(S.db, (done, total) => { progress.textContent = t(`Checking ${done} of ${total} hash ranges…`); });
+      clear(out);
+      if (!found.length) put(out, h('p', { class: 'ok-text' }, 'None of your passwords appear in known data breaches.'));
+      else put(out, h('p', { class: 'muted small' }, `${found.length} password${found.length === 1 ? '' : 's'} appeared in data breaches. Change ${found.length === 1 ? 'it' : 'them'} first: attackers try these lists.`),
+        found.map((x) => item(x.entry, `seen ${x.count.toLocaleString()}×`)));
+    } catch (e) {
+      clear(out);
+      put(out, h('p', { class: 'error-text' }, e.message));
+    }
+    btn.disabled = false;
+    btn.lastChild.textContent = t('Check again');
+  } }, icon('shield', 14), h('span', null, 'Check now'));
+  put(box, h('p', { class: 'muted small' }, 'Privately checks your passwords against Have I Been Pwned: only 5 characters of each hash leave this device.'), btn, out);
+  return box;
 }
 
 // ---------- app settings ----------
@@ -158,6 +196,7 @@ export function settingsModal() {
     h('div', { class: 'grid2' },
       sel('theme', 'Theme', [['dark', 'Dark'], ['light', 'Off-white'], ['system', 'Match system']], () => applyTheme()),
       sel('fontSize', 'Text size', [['small', 'Small'], ['normal', 'Normal'], ['large', 'Large']], () => applyFontSize())),
+    sel('lang', 'Language', LANGS, () => actions.relocalize?.()),
     chk('maskPasswords', 'Hide passwords by default', () => actions.rerender?.()),
     chk('showUsernames', 'Show usernames in the entry list', () => actions.rerender?.()),
     chk('markdownNotes', 'Show notes as formatted text (Markdown)', () => actions.rerender?.()),
@@ -175,7 +214,8 @@ export function settingsModal() {
     device.supported ? sel('backupsKeep', 'Local backups of each database', [[0, 'Off'], [5, 'Keep 5'], [10, 'Keep 10'], [20, 'Keep 20'], [50, 'Keep 50']], null, 'Encrypted copies saved on this device (at most one every 10 minutes). Restore them from Database settings.') : null,
     device.supported ? chk('rememberKeyFiles', 'Remember key files on this device (less secure)', async (on) => { if (!on) { await device.forgetAllKeyFiles().catch(() => {}); toast('Remembered key files deleted'); } }) : null,
     recent.supported ? chk('rememberRecent', 'Remember recently opened files (file locations only)', (on) => recent.setEnabled(on)) : null,
-    h('div', { class: 'stack', ref: (el) => import('./cloudui.js').then((m) => put(el, m.cloudSettingsSection())) }),
+    isAndroidApp ? h('div', { class: 'stack', ref: (el) => import('./androidui.js').then((m) => put(el, m.autofillSection(chk))) }) : null,
+    isAndroidApp ? null : h('div', { class: 'stack', ref: (el) => import('./cloudui.js').then((m) => put(el, m.cloudSettingsSection())) }),
     offline.state.supported ? [
       h('h3', { class: 'sec-title' }, 'Offline app'),
       h('p', { class: 'muted small' }, offline.state.ready
@@ -202,8 +242,10 @@ export function settingsModal() {
         h('p', { class: 'muted small' }, 'Everything is encrypted with your master keys and stays in this browser on this device.'),
         h('div', { class: 'row gap wrap' },
           h('button', { class: 'btn small danger', onclick: async () => {
-            if (!(await confirmBox('Delete everything on this device?', 'All vaults stored on this device, offline copies, backups and remembered key files will be permanently deleted. Files saved elsewhere are not affected. Download copies first if you need them.', 'Delete everything', true))) return;
+            if (!(await confirmBox('Delete everything on this device?', 'All vaults stored on this device, offline copies, backups, remembered key files and fingerprint unlocks will be permanently deleted. Files saved elsewhere are not affected. Download copies first if you need them.', 'Delete everything', true))) return;
             await device.wipeAll();
+            await import('../platform/biometric.js').then((b) => b.removeAll()).catch(() => {});
+            if (isAndroidApp) await import('../platform/android-extra.js').then((a) => a.forgetAutofillApps());
             toast('MXPass data on this device deleted', 'ok');
             closeModal();
           } }, 'Delete all MXPass data on this device')));
@@ -229,15 +271,24 @@ export function aboutModal() {
 
 // ---------- change master key ----------
 export function changeKeyModal() {
-  let pw = '', pw2 = '', keyFile = null;
+  let pw = '', pw2 = '', keyFile = null, ykSlot = S.file?.ykSlot || 0;
   const meter = strengthMeter();
   const err = h('p', { class: 'error-text' });
   const keyInfo = h('span', { class: 'muted small' }, 'No key file');
   modal('Change master key', h('form', { class: 'stack', onsubmit: async (e) => {
     e.preventDefault();
-    if (pw !== pw2) return (err.textContent = 'Passwords do not match.');
-    if (!pw && !keyFile) return (err.textContent = 'Set a password, a key file, or both.');
+    if (pw !== pw2) return (err.textContent = t('Passwords do not match.'));
+    if (!pw && !keyFile) return (err.textContent = t('Set a password, a key file, or both.'));
     await changeMasterKey(S.db, pw, keyFile);
+    if (storage.isDesktop) {
+      const yk = await import('../platform/yubikey-host.js');
+      await S.db.credentials.setChallengeResponse(ykSlot ? yk.challengeFn(ykSlot, { onTouch: () => toast('Touch your YubiKey (it\'s blinking)') }) : null);
+      S.file.ykSlot = ykSlot;
+      yk.rememberSlot(S.file.key, ykSlot);
+    }
+    // The old master key sealed for fingerprint unlock no longer opens the vault.
+    const hadBio = await import('../platform/biometric.js').then((b) => b.has(S.file.key).then((on) => on && b.remove(S.file.key).then(() => true))).catch(() => false);
+    if (hadBio) toast('Fingerprint unlock was turned off for this vault. Turn it on again with the new key', 'warn');
     closeModal();
     actions.markDirty();
     await actions.save();
@@ -249,12 +300,15 @@ export function changeKeyModal() {
     h('label', { class: 'field' }, h('span', null, 'Confirm'), passwordInput({ onInput: (v) => (pw2 = v) })),
     h('div', { class: 'row between' }, keyInfo,
       h('div', { class: 'row gap' },
-        h('button', { type: 'button', class: 'btn small', onclick: async () => { const f = await storage.openKeyFile(); if (f) { keyFile = new Uint8Array(f.data); keyInfo.textContent = f.name; } } }, 'Use key file…'),
+        h('button', { type: 'button', class: 'btn small', onclick: async () => { const f = await storage.openKeyFile(); if (f) { keyFile = new Uint8Array(f.data); keyInfo.textContent = t(f.name); } } }, 'Use key file…'),
         h('button', { type: 'button', class: 'btn small', onclick: async () => {
           const kf = await generateKeyFile();
           const hnd = await storage.saveAs('mxpass.keyx', kf, 'key');
-          if (hnd) { keyFile = kf; keyInfo.textContent = 'New key file (saved)'; }
+          if (hnd) { keyFile = kf; keyInfo.textContent = t('New key file (saved)'); }
         } }, 'Generate…'))),
+    storage.isDesktop ? h('label', { class: 'field' }, h('span', null, 'YubiKey (challenge-response)'),
+      h('select', { onchange: (e) => (ykSlot = +e.target.value) },
+        [[0, 'Not used'], [1, 'Slot 1'], [2, 'Slot 2']].map(([v, l]) => h('option', { value: v, selected: v === ykSlot }, l)))) : null,
     err,
     h('div', { class: 'row end' }, h('button', { type: 'button', class: 'btn', onclick: closeModal }, 'Cancel'), h('button', { type: 'submit', class: 'btn primary' }, 'Change & save'))));
 }
@@ -463,15 +517,15 @@ export function otpSetupModal(current, title, onSave) {
       Object.assign(st, c);
       render();
       toast('2FA settings imported', 'ok');
-    } catch (x) { err.textContent = x.message; }
+    } catch (x) { err.textContent = t(x.message); }
   };
   const fromImage = async (blob) => {
     err.textContent = '';
     try {
       const data = await decodeQrBlob(blob);
-      if (!data) return (err.textContent = 'No QR code found in that image.');
+      if (!data) return (err.textContent = t('No QR code found in that image.'));
       fill(data);
-    } catch (x) { err.textContent = `Could not read image: ${x.message}`; }
+    } catch (x) { err.textContent = t(`Could not read image: ${x.message}`); }
   };
   const onPaste = (e) => {
     const item = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith('image/'));
@@ -502,7 +556,7 @@ export function otpSetupModal(current, title, onSave) {
             parseOtp(uri);
             onSave(uri);
             finish();
-          } catch (x) { err.textContent = x.message; }
+          } catch (x) { err.textContent = t(x.message); }
         } }, 'Save')))), { onClose: () => document.removeEventListener('paste', onPaste) });
 }
 
@@ -624,13 +678,13 @@ export async function mergeFlow() {
       actions.rerender();
       toast(r.mode === 'merge' ? 'Databases merged (newest changes kept)' : `Imported ${r.count} entries into "${r.group.name}"`, 'ok');
     } catch (x) {
-      err.textContent = x?.code === 'InvalidKey' ? 'Wrong master password or key file.' : x.message;
+      err.textContent = t(x?.code === 'InvalidKey' ? 'Wrong master password or key file.' : x.message);
     }
   } },
     h('p', { class: 'file-pill' }, icon('database', 15), file.name),
     h('p', { class: 'muted small' }, 'Copies of the same database are merged entry by entry, and the newest version of each entry wins. A different database is imported as a new group.'),
     h('label', { class: 'field' }, h('span', null, 'Its master password'), passwordInput({ ref: (el) => (pwEl = el) })),
-    h('div', { class: 'row between' }, keyLabel, h('button', { type: 'button', class: 'btn small', onclick: async () => { const f = await storage.openKeyFile(); if (f) { keyFile = new Uint8Array(f.data); keyLabel.textContent = f.name; } } }, icon('key', 15), 'Key file…')),
+    h('div', { class: 'row between' }, keyLabel, h('button', { type: 'button', class: 'btn small', onclick: async () => { const f = await storage.openKeyFile(); if (f) { keyFile = new Uint8Array(f.data); keyLabel.textContent = t(f.name); } } }, icon('key', 15), 'Key file…')),
     err,
     h('div', { class: 'row end' }, h('button', { type: 'button', class: 'btn', onclick: () => close() }, 'Cancel'), h('button', { type: 'submit', class: 'btn primary' }, 'Merge'))));
 }
@@ -717,19 +771,22 @@ export function exportModal(f = S.file) {
 // ---------- import into an open vault ----------
 export async function importIntoFlow(f = S.file) {
   if (!f?.db || f.readOnly) return;
-  const file = await storage.openAnyFile('.csv,.xml');
+  const file = await storage.openAnyFile('.csv,.xml,.json,.1pux');
   if (!file) return;
   // Phones may drop the extension: recognise the export by its contents.
   const kind = sniffFile(file.name, file.data);
   if (kind === 'xml' && !/\.xml$/i.test(file.name)) file.name += '.xml';
   if (kind === 'csv' && !/\.csv$/i.test(file.name)) file.name += '.csv';
+  if (kind === 'json' && !/\.json$/i.test(file.name)) file.name += '.json';
+  if (kind === 'zip' && !/\.(1pux|zip)$/i.test(file.name)) file.name += '.1pux';
   if (kind === 'kdbx' || kind === 'kdb') return toast('That\'s a KeePass database. Use "Merge another database…" to combine it with this one', 'warn');
   const io = await import('../core/io.js');
   let pv;
-  try { pv = io.previewImport(file.name, file.data); } catch (e) { return toast(e.message, 'error'); }
-  if (!(await confirmBox(`Import ${file.name}?`, `${pv.count} entries will be added to ${f.name} in a new group. Delete the export file afterwards: it isn't encrypted.`, 'Import'))) return;
+  try { pv = await previewWithPassword(io, file); } catch (e) { return toast(e.message, 'error'); }
+  if (!pv) return;
+  if (!(await confirmBox(`Import ${file.name}?`, `${pv.label}: ${pv.count} entries will be added to ${f.name} in a new group. Delete the export file afterwards: it isn't encrypted.`, 'Import'))) return;
   try {
-    const n = await io.importInto(f.db, file.name, file.data);
+    const n = await io.importInto(f.db, file.name, file.data, undefined, pv.prepared);
     actions.markDirty(f);
     actions.rerender();
     toast(`Imported ${n} entries`, 'ok');

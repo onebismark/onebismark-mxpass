@@ -4,9 +4,10 @@ import { h, clear, icon, logo } from './ui/dom.js';
 import {
   S, actions, toast, modal, closeModal, closeAllModals, confirmBox, passwordInput, strengthMeter, footer, put,
   clearClipboard, applyTheme, themeToggle, escapeTop, topModal, newFileRec, unlockedFiles, setActiveFile,
-  AUTOLOCK_CHOICES, clampAutoLock, storeSettings, applyFontSize, fmtDate, humanSize, overlayRoot,
+  AUTOLOCK_CHOICES, clampAutoLock, storeSettings, applyFontSize, fmtDate, humanSize, overlayRoot, previewWithPassword,
 } from './ui/common.js';
 import { KDF_PRESETS } from './core/kdf.js';
+import { loadLanguage, t } from './i18n/i18n.js';
 import { isKdb, convertKdb, sniffFile } from './core/kdb-detect.js';
 import { strength } from './core/strength.js';
 import { generatePassphrase, ensureWords } from './core/generator.js';
@@ -16,6 +17,7 @@ import * as offline from './platform/offline.js';
 import * as session from './platform/session.js';
 import * as device from './platform/devicestore.js';
 import * as cloud from './platform/cloud.js';
+import { isAndroidApp } from './platform/android.js';
 
 // ---------- fast start ----------
 // The start and unlock screens need almost no code. The KeePass engine (kdbxweb + Argon2) and the
@@ -30,7 +32,11 @@ function ready() {
     .catch((err) => { ready$ = null; throw err; }));
 }
 // Start loading right after the first frame is on screen (doesn't delay it, and it's ready before a click).
-const warmUp = () => requestAnimationFrame(() => setTimeout(() => ready().catch(() => {}), 0));
+const warmUp = () => requestAnimationFrame(() => setTimeout(() => {
+  ready().catch(() => {});
+  // Is fingerprint/face unlock possible here? (tiny module; decides whether its menu item shows)
+  if ('PublicKeyCredential' in window || isAndroidApp) import('./platform/biometric.js').then((b) => b.available()).then((v) => { S.bioAvailable = v; }, () => {});
+}, 0));
 const openDatabase = async (...a) => (await ready(), E.openDatabase(...a));
 const saveDatabase = async (...a) => (await ready(), E.saveDatabase(...a));
 const generateKeyFile = async (...a) => (await ready(), E.generateKeyFile(...a));
@@ -39,8 +45,16 @@ const createDatabase = (...a) => E.createDatabase(...a); // callers await ready(
 const getField = (...a) => E.getField(...a);
 const stopTimers = () => V?.stopTimers();
 function renderVault(el) {
-  if (V) return V.renderVault(el);
-  return ready().then(() => V.renderVault(el), (e) => toast(`Couldn't load MXPass: ${e.message}`, 'error'));
+  if (V) { autofillSync(); return V.renderVault(el); }
+  return ready().then(() => { autofillSync(); V.renderVault(el); }, (e) => toast(`Couldn't load MXPass: ${e.message}`, 'error'));
+}
+/** Android app: hand the unlocked vaults' logins to the autofill service (memory only); none open → cleared. */
+function autofillSync() {
+  if (!isAndroidApp) return;
+  import('./platform/android-extra.js').then((a) => {
+    if (!S.settings.androidAutofill || !E || !S.files.some((f) => f.db)) a.clearIndex();
+    else a.syncIndex(S.files, E);
+  });
 }
 
 const app = document.getElementById('app');
@@ -89,6 +103,18 @@ channel?.addEventListener('message', ({ data }) => {
 const announce = (t, key) => channel?.postMessage({ t, key, tab: TAB });
 
 // ---------- open screen ----------
+/** YubiKey slot remembered for a vault on this computer (0 = none). */
+function ykMemory(key) {
+  try { return JSON.parse(localStorage.getItem('mxpass.yk') || '{}')[key] || 0; } catch { return 0; }
+}
+/** "YubiKey: not used / slot 1 / slot 2" (desktop apps). */
+function ykSelect(value, onChange) {
+  return h('label', { class: 'field yk-field' }, h('span', null, 'YubiKey (challenge-response)'),
+    h('select', { onchange: (e) => onChange(+e.target.value) },
+      [[0, 'Not used'], [1, 'Slot 1'], [2, 'Slot 2']].map(([v, l]) => h('option', { value: v, selected: v === value }, l))),
+    h('small', { class: 'muted' }, 'HMAC-SHA1 challenge-response, compatible with KeePassXC and KeeWeb.'));
+}
+
 /** Top row of the start and unlock screens: "All tools" (on lordbismark.me) and the theme switch. */
 function welcomeBar() {
   return h('div', { class: 'welcome-bar' },
@@ -98,6 +124,7 @@ function welcomeBar() {
 
 async function renderWelcome() {
   S.screen = 'welcome';
+  autofillSync();
   document.title = 'MXPass';
   const listBox = h('div', { class: 'recent' });
   const haveOpen = S.files.length > 0;
@@ -232,7 +259,7 @@ async function openCloudFlow() {
 
 async function openFlow() {
   let file;
-  try { file = await storage.openDatabaseFile('.kdbx,.kdb,.xml,.csv'); } catch (e) { return toast(e.message, 'error'); }
+  try { file = await storage.openDatabaseFile('.kdbx,.kdb,.xml,.csv,.json,.1pux'); } catch (e) { return toast(e.message, 'error'); }
   if (!file) return;
   openPicked(file);
 }
@@ -246,16 +273,19 @@ function openPicked(file) {
   if (kind === 'kdbx' && !/\.kdbx$/i.test(name)) name = `${name.replace(/\.(bin|dat|tmp)$/i, '')}.kdbx`;
   if (kind === 'xml' && !/\.xml$/i.test(name)) name = `${name}.xml`;
   if (kind === 'csv' && !/\.csv$/i.test(name)) name = `${name}.csv`;
-  if (kind === 'xml' || kind === 'csv') return importAsNewVault({ ...file, name });
+  if (kind === 'json' && !/\.json$/i.test(name)) name = `${name}.json`;
+  if (kind === 'zip' && !/\.(1pux|zip)$/i.test(name)) name = `${name}.1pux`;
+  if (['xml', 'csv', 'json', 'zip'].includes(kind)) return importAsNewVault({ ...file, name });
   renderUnlock({ name, data: file.data, handle: file.handle ?? file.path ?? null, mtime: file.mtime });
 }
 
 async function importAsNewVault(file) {
   const io = await import('./core/io.js');
   let preview;
-  try { preview = io.previewImport(file.name, file.data); } catch (e) { return toast(e.message, 'error'); }
-  toast(`${preview.count} entries found in ${file.name}. Choose a master password for the new vault`);
-  createFlow({ name: file.name.replace(/\.(xml|csv)$/i, ''), importFile: file });
+  try { preview = await previewWithPassword(io, file); } catch (e) { return toast(e.message, 'error'); }
+  if (!preview) return;
+  toast(`${preview.count} entries found in ${file.name} (${preview.label}). Choose a master password for the new vault`);
+  createFlow({ name: file.name.replace(/\.(xml|csv|json|1pux)$/i, ''), importFile: { ...file, prepared: preview.prepared } });
 }
 
 async function openDemo() {
@@ -273,6 +303,7 @@ function autoLockSelect() {
 }
 
 async function renderUnlock({ name, data, handle, mtime = null, lockedFile = null }) {
+  autofillSync();
   ready().catch(() => {}); // load the engine while the password is typed
   S.screen = 'locked';
   const fromLock = !!lockedFile;
@@ -283,27 +314,67 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
   const keyLabel = h('span', { class: 'muted small' }, 'No key file');
   const forgetBtn = h('button', { type: 'button', class: 'btn small ghost', hidden: true, onclick: async () => {
     await device.forgetKeyFile(key).catch(() => {});
-    keyFile = null; keyLabel.textContent = 'No key file'; forgetBtn.hidden = true;
+    keyFile = null; keyLabel.textContent = t('No key file'); forgetBtn.hidden = true;
     toast('Key file forgotten on this device');
   } }, 'Forget');
   const err = h('p', { class: 'error-text' });
+  const info = h('p', { class: 'note small', hidden: true });
   const btn = h('button', { type: 'submit', class: 'btn primary big wide' }, icon('unlock'), h('span', null, fromLock ? 'Unlock' : 'Open vault'));
   const others = S.files.length > 0;
-  const submit = async (e) => {
+  // YubiKey (desktop apps): which slot, remembered per vault on this computer
+  let ykSlot = fromLock ? lockedFile.ykSlot || 0 : ykMemory(key);
+  const ykRow = storage.isDesktop && !legacy ? ykSelect(ykSlot, (v) => (ykSlot = v)) : null;
+  async function credentialsFor(pw, kf) {
+    const c = makeCredentials(pw, kf);
+    if (ykSlot) {
+      const yk = await import('./platform/yubikey-host.js');
+      await c.setChallengeResponse(yk.challengeFn(ykSlot, { onTouch: () => { info.hidden = false; info.textContent = t('Touch your YubiKey (it\'s blinking).'); } }));
+    }
+    return c;
+  }
+  const submit = (e) => {
     e.preventDefault();
+    return openWith(async () => {
+      const db = legacy
+        ? await convertKdb(data, pwEl.value, keyFile, name.replace(/\.kdb$/i, ''))
+        : await ready().then(async () => openDatabase(data, await credentialsFor(pwEl.value, keyFile)));
+      pwEl.value = '';
+      info.hidden = true;
+      if (!legacy) import('./platform/yubikey-host.js').then((y) => y.rememberSlot(key, ykSlot)).catch(() => {});
+      if (keyFile && rememberKey && S.settings.rememberKeyFiles) device.rememberKeyFile(key, keyName, keyFile).catch(() => {});
+      return db;
+    });
+  };
+  // Fingerprint / face unlock (when turned on for this vault on this device).
+  const bioBtn = h('button', { type: 'button', class: 'btn big wide bio-btn', hidden: true, onclick: () => openWith(async () => {
+    const bio = await import('./platform/biometric.js');
+    const parts = await bio.unlock(key);
+    await ready();
+    try { return await openDatabase(data, E.credentialsFromParts(parts)); } catch (ex) {
+      if (ex?.code === 'InvalidKey') { await bio.remove(key).catch(() => {}); bioBtn.hidden = true; throw new Error('The master key was changed, so fingerprint unlock was turned off for this vault. Use your master password.'); }
+      throw ex;
+    }
+  }, bioBtn) }, icon('finger'), h('span', null, 'Unlock with fingerprint or face'));
+  if (!legacy && 'PublicKeyCredential' in window) {
+    import('./platform/biometric.js').then((bio) => bio.has(key)).then((on) => {
+      if (!on) return;
+      bioBtn.hidden = false;
+      bioBtn.focus();
+    }, () => {});
+  }
+  /** Runs an unlock attempt and then opens the vault. */
+  async function openWith(getDb, button = btn) {
     if (busy) return;
     busy = true;
     err.textContent = '';
-    btn.disabled = true;
-    btn.lastChild.textContent = 'Unlocking…';
+    button.disabled = true;
+    const label = button.lastChild.textContent;
+    button.lastChild.textContent = t('Unlocking…');
     try {
-      const db = legacy
-        ? await convertKdb(data, pwEl.value, keyFile, name.replace(/\.kdb$/i, ''))
-        : await ready().then(() => openDatabase(data, makeCredentials(pwEl.value, keyFile)));
-      pwEl.value = '';
-      if (keyFile && rememberKey && S.settings.rememberKeyFiles) device.rememberKeyFile(key, keyName, keyFile).catch(() => {});
+      const db = await getDb();
       S.lastActivity = Date.now();
       if (fromLock) {
+        lockedFile.ykSlot = ykSlot;
         lockedFile.db = db;
         lockedFile.lockedBlob = null;
         setActiveFile(lockedFile);
@@ -316,7 +387,7 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
         if (!legacy && !h2 && device.supported && (S.settings.cacheOpened || storage.backend === 'download')) h2 = { device: device.cacheIdFor(key), name };
         const rec = newFileRec({
           db, name: legacy ? name.replace(/\.kdb$/i, '.kdbx') : name, handle: h2, mtime, readOnly, dirty: legacy,
-          convertedFrom: legacy ? name : null, key,
+          convertedFrom: legacy ? name : null, key, ykSlot: legacy ? 0 : ykSlot,
         });
         addFile(rec);
         afterOpen(rec, data);
@@ -325,14 +396,15 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
       }
     } catch (ex) {
       const code = ex?.code || '';
-      err.textContent = code === 'InvalidKey' ? 'Wrong master password or key file.' : `Could not open: ${ex.message || ex}`;
-      btn.disabled = false;
-      btn.lastChild.textContent = fromLock ? 'Unlock' : 'Open vault';
-      pwEl.select();
+      info.hidden = true;
+      if (code !== 'cancelled') err.textContent = t(code === 'InvalidKey' ? `Wrong master password${ykSlot ? ', key file or YubiKey' : ' or key file'}.` : code === 'no-yubikey' || code === 'timeout' ? ex.message : `Could not open: ${ex.message || ex}`);
+      button.disabled = false;
+      button.lastChild.textContent = label;
+      if (button === btn) pwEl.select();
     } finally {
       busy = false;
     }
-  };
+  }
   clear(app).appendChild(
     h('main', { class: 'welcome' },
       welcomeBar(),
@@ -340,6 +412,7 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
         logo(56),
         h('h1', { class: 'small-h' }, fromLock ? 'Vault ' : 'Unlock ', h('em', null, fromLock ? 'locked' : 'database')),
         h('p', { class: 'file-pill' }, icon(storage.isDevice(handle) ? 'database' : storage.isCloud(handle) ? 'cloud' : 'folder', 15), name, storage.isCloud(handle) ? h('span', { class: 'muted small' }, ` · ${cloud.providerName(handle.cloud)}`) : null),
+        bioBtn,
         legacy ? h('p', { class: 'note' }, 'This is a KeePass 1.x (.kdb) file. MXPass opens it and saves it as a new KDBX 4 file. Your original file isn\'t changed.') : null,
         h('label', { class: 'field' }, h('span', null, 'Master password'),
           passwordInput({ ref: (el) => (pwEl = el), autofocus: true, placeholder: 'Enter master password' })),
@@ -349,12 +422,14 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
             type: 'button', class: 'btn small',
             onclick: async () => {
               const f = await storage.openKeyFile();
-              if (f) { keyFile = new Uint8Array(f.data); keyName = f.name; keyLabel.textContent = `Key file: ${f.name}`; }
+              if (f) { keyFile = new Uint8Array(f.data); keyName = f.name; keyLabel.textContent = t(`Key file: ${f.name}`); }
             },
           }, icon('key', 15), 'Key file…')),
         S.settings.rememberKeyFiles ? h('label', { class: 'check small' }, h('input', { type: 'checkbox', checked: rememberKey, onchange: (e) => (rememberKey = e.target.checked) }), 'Remember the key file on this device') : null,
+        ykRow,
         autoLockSelect(),
         fromLock || legacy ? null : h('label', { class: 'check small' }, h('input', { type: 'checkbox', onchange: (e) => (readOnly = e.target.checked) }), 'Open read-only (no changes can be saved)'),
+        info,
         err,
         btn,
         h('button', {
@@ -371,7 +446,7 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
     const kf = await device.getKeyFile(key).catch(() => null);
     if (kf && !keyFile) {
       keyFile = new Uint8Array(kf.data); keyName = kf.name;
-      keyLabel.textContent = `Key file: ${kf.name} (remembered)`;
+      keyLabel.textContent = t(`Key file: ${kf.name} (remembered)`);
       forgetBtn.hidden = false;
     }
   }
@@ -379,7 +454,7 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
 
 // ---------- create (new, or from an imported XML/CSV) ----------
 function createFlow({ name: initialName = 'My Vault', importFile = null } = {}) {
-  let name = initialName, pw = '', pw2 = '', keyMode = 'none', keyFile = null, preset = 'standard';
+  let name = initialName, pw = '', pw2 = '', keyMode = 'none', keyFile = null, preset = 'standard', ykSlot = 0;
   const canPickFile = storage.backend !== 'download';
   let target = canPickFile ? 'file' : 'device';
   const meter = strengthMeter();
@@ -389,23 +464,28 @@ function createFlow({ name: initialName = 'My Vault', importFile = null } = {}) 
   const submit = async (e) => {
     e.preventDefault();
     err.textContent = '';
-    if (pw !== pw2) return (err.textContent = 'Passwords do not match.');
-    if (!pw && keyMode === 'none') return (err.textContent = 'Set a master password, a key file, or both.');
+    if (pw !== pw2) return (err.textContent = t('Passwords do not match.'));
+    if (!pw && keyMode === 'none') return (err.textContent = t('Set a master password, a key file, or both.'));
     if (pw && strength(pw).score < 2 && !(await confirmBox('Weak master password', 'This master password is easy to guess. Use it anyway?', 'Use anyway', true))) return;
     try {
       if (keyMode === 'generate') {
         keyFile = await generateKeyFile();
         toast('Save your key file somewhere safe. Without it the vault cannot be opened.', 'warn');
         const kh = await storage.saveAs(`${name.replace(/[^\w\- ]/g, '') || 'vault'}.keyx`, keyFile, 'key');
-        if (!kh) return (err.textContent = 'Key file was not saved, so the vault was not created.');
+        if (!kh) return (err.textContent = t('Key file was not saved, so the vault was not created.'));
       }
-      if (keyMode === 'existing' && !keyFile) return (err.textContent = 'Choose a key file first.');
+      if (keyMode === 'existing' && !keyFile) return (err.textContent = t('Choose a key file first.'));
       await ready();
-      const db = createDatabase(name.trim() || 'My Vault', makeCredentials(pw, keyMode === 'none' ? null : keyFile), preset, { defaultGroups: !importFile });
+      const creds = makeCredentials(pw, keyMode === 'none' ? null : keyFile);
+      if (ykSlot) {
+        const yk = await import('./platform/yubikey-host.js');
+        await creds.setChallengeResponse(yk.challengeFn(ykSlot, { onTouch: () => toast('Touch your YubiKey (it\'s blinking)') }));
+      }
+      const db = createDatabase(name.trim() || 'My Vault', creds, preset, { defaultGroups: !importFile });
       let imported = 0;
       if (importFile) {
         const io = await import('./core/io.js');
-        imported = await io.importInto(db, importFile.name, importFile.data);
+        imported = await io.importInto(db, importFile.name, importFile.data, undefined, importFile.prepared);
       }
       closeModal();
       toast('Encrypting vault…');
@@ -422,8 +502,9 @@ function createFlow({ name: initialName = 'My Vault', importFile = null } = {}) 
       }
       const rec = newFileRec({
         db, name: storage.handleName(handle, fname), handle: handle && !handle.download ? handle : null, dirty: !handle,
-        mtime,
+        mtime, ykSlot,
       });
+      if (ykSlot) import('./platform/yubikey-host.js').then((y) => y.rememberSlot(rec.key, ykSlot)).catch(() => {});
       rec.key = storage.handleKey(rec.handle, rec.name);
       addFile(rec);
       afterOpen(rec, blob);
@@ -457,16 +538,17 @@ function createFlow({ name: initialName = 'My Vault', importFile = null } = {}) 
       } },
         canPickFile ? h('option', { value: 'file', selected: target === 'file' }, 'A file I choose (.kdbx)') : null,
         device.supported ? h('option', { value: 'device', selected: target === 'device' }, 'This device (encrypted in browser storage)') : null)),
+    storage.isDesktop ? ykSelect(0, (v) => (ykSlot = v)) : null,
     h('label', { class: 'field' }, h('span', null, 'Key file (optional second factor)'),
       h('select', { onchange: async (e) => {
         keyMode = e.target.value;
         keyInfo.textContent = '';
         if (keyMode === 'existing') {
           const f = await storage.openKeyFile();
-          if (f) { keyFile = new Uint8Array(f.data); keyInfo.textContent = `Using ${f.name}`; }
+          if (f) { keyFile = new Uint8Array(f.data); keyInfo.textContent = t(`Using ${f.name}`); }
           else { e.target.value = keyMode = 'none'; }
         }
-        if (keyMode === 'generate') keyInfo.textContent = 'A new .keyx file will be created. You\'ll be asked where to save it.';
+        if (keyMode === 'generate') keyInfo.textContent = t('A new .keyx file will be created. You\'ll be asked where to save it.');
       } },
       h('option', { value: 'none' }, 'None (password only)'),
       h('option', { value: 'generate' }, 'Generate a new key file'),
@@ -504,6 +586,11 @@ function warmWords() {
 /** After a file is opened or created: recent list, offline copy, other-tab check. */
 async function afterOpen(rec, originalBytes) {
   warmWords();
+  if (storage.isCloud(rec.handle)) {
+    rec.lastSync = Date.now();
+    rec.syncState = 'synced';
+    setTimeout(() => syncNow(rec), 1500); // confirms it's current (or shows Offline if opened from the offline copy)
+  }
   if (rec.handle && !storage.isDevice(rec.handle) && S.settings.rememberRecent) {
     if (storage.isCloud(rec.handle)) cloud.recentAdd(rec.handle); else recent.add(rec.handle, rec.name);
   }
@@ -559,7 +646,7 @@ async function snapshotSession() {
       snapAgain = false;
       sessionFresh = false;
       await session.store({
-        files: unlockedFiles().filter((f) => !f.demo).map((f) => ({ db: f.db, meta: { fileName: f.name, readOnly: f.readOnly, dirty: f.dirty, convertedFrom: f.convertedFrom, mtime: f.mtime, key: f.key, active: f === S.file, handleObj: f.handle } })),
+        files: unlockedFiles().filter((f) => !f.demo).map((f) => ({ db: f.db, meta: { fileName: f.name, readOnly: f.readOnly, dirty: f.dirty, convertedFrom: f.convertedFrom, mtime: f.mtime, key: f.key, active: f === S.file, handleObj: f.handle, ykSlot: f.ykSlot || 0 } })),
         expiresAt: session.expiryFrom(S.lastActivity, S.settings.autoLockMin),
       });
       sessionFresh = !snapAgain;
@@ -597,7 +684,7 @@ async function tryRestore() {
   try {
     let active = null;
     for (const { db, meta: m = {}, handle } of saved) {
-      const rec = newFileRec({ db, name: m.fileName || 'vault.kdbx', handle: handle ?? null, readOnly: !!m.readOnly, dirty: !!m.dirty, convertedFrom: m.convertedFrom || null, mtime: m.mtime ?? null, key: m.key || storage.handleKey(handle, m.fileName) });
+      const rec = newFileRec({ db, name: m.fileName || 'vault.kdbx', handle: handle ?? null, readOnly: !!m.readOnly, dirty: !!m.dirty, convertedFrom: m.convertedFrom || null, mtime: m.mtime ?? null, key: m.key || storage.handleKey(handle, m.fileName), ykSlot: m.ykSlot || 0 });
       S.files.push(rec);
       if (m.active) active = rec;
     }
@@ -628,6 +715,7 @@ function canAutoSave(f = S.file) {
 function markDirty(f = S.file) {
   if (!f || f.readOnly) return;
   f.dirty = true;
+  autofillSync();
   actions.updateHeader?.();
   scheduleSnapshot();
   if (canAutoSave(f)) {
@@ -689,10 +777,13 @@ async function saveNow(as, quiet, f) {
     if (as || !f.handle) handle = await storage.saveAs(f.name || 'vault.kdbx', blob, 'kdbx');
     else if (storage.isCloud(f.handle)) {
       try {
+        setSync(f, 'syncing');
         const r = await uploadToCloud(f, blob, quiet);
-        if (!r) return false;
+        if (!r) { setSync(f, f.dirty ? 'pending' : 'synced'); return false; }
         handle = r.handle;
         blob = r.blob;
+        f.lastSync = Date.now();
+        f.syncState = 'synced';
         f.pendingUpload = false;
         if (S.settings.cacheOpened && device.supported) device.putFile({ id: device.cacheIdFor(f.key), name: f.name, data: blob, origin: 'cache', remoteMtime: r.mtime }).catch(() => {});
         f.mtime = r.mtime;
@@ -700,7 +791,7 @@ async function saveNow(as, quiet, f) {
         // Couldn't reach the cloud: keep the changes safe on this device and upload later.
         if (device.supported) await device.putFile({ id: device.cacheIdFor(f.key), name: f.name, data: blob, origin: 'cache', remoteMtime: f.mtime ?? null }).catch(() => {});
         f.pendingUpload = true;
-        actions.updateHeader?.();
+        setSync(f, e.code === 'auth' ? 'auth' : e.code === 'offline' ? 'offline' : 'error');
         if (e.code === 'auth') cloudReconnectToast(f, e.message);
         else if (!quiet || !cloudOfflineWarned) toast(e.code === 'offline' ? `Saved on this device. Couldn't reach ${cloud.providerName(f.handle.cloud)}, so it will upload when you're back online` : `Saved on this device. ${e.message}`, 'warn');
         cloudOfflineWarned = true;
@@ -737,6 +828,92 @@ async function saveNow(as, quiet, f) {
   }
 }
 let cloudOfflineWarned = false;
+
+// ---------- cloud sync ----------
+function setSync(f, state) {
+  f.syncState = state;
+  if (f === S.file) actions.updateHeader?.();
+}
+/**
+ * Bring a cloud vault up to date in both directions: one cheap metadata request; if the cloud copy
+ * changed (edited on another device), pull it and merge it in; if there are local changes, upload them.
+ * Runs on "Sync now", when MXPass comes back to the foreground, and every few minutes while open.
+ */
+async function syncNow(f = S.file, { manual = false } = {}) {
+  if (!f?.db || !storage.isCloud(f.handle) || f.readOnly) return;
+  if (f.syncing) return f.syncing;
+  f.syncing = (async () => {
+    // Don't merge under someone's fingers: wait until the entry editor is closed.
+    if (!manual && S.editing && f === S.file) return;
+    if (f.dirty || f.pendingUpload) { await save(false, !manual, f); return; } // the upload merges remote changes itself
+    setSync(f, 'syncing');
+    try {
+      const st = await cloud.stat(f.handle);
+      if (st.rev && st.rev !== f.handle.rev) {
+        const remote = await cloud.read(f.handle);
+        const other = await openDatabase(remote.data, f.db.credentials).catch(() => null);
+        if (!other || !other.getDefaultGroup().uuid.equals(f.db.getDefaultGroup().uuid)) {
+          setSync(f, 'error');
+          if (manual) toast('The cloud copy can\'t be opened with this master key (was it changed on another device?). Close and reopen the vault', 'warn');
+          return;
+        }
+        f.db.merge(other);
+        f.handle = { ...f.handle, rev: remote.handle.rev };
+        if (S.settings.cacheOpened && device.supported) device.putFile({ id: device.cacheIdFor(f.key), name: f.name, data: remote.data, origin: 'cache', remoteMtime: remote.mtime }).catch(() => {});
+        actions.rerender?.();
+        scheduleSnapshot();
+        toast(`Updated with changes from another device (${f.name})`, 'ok');
+      } else if (manual) toast(`${f.name} is up to date`, 'ok');
+      f.lastSync = Date.now();
+      setSync(f, 'synced');
+    } catch (e) {
+      setSync(f, e.code === 'auth' ? 'auth' : e.code === 'offline' ? 'offline' : 'error');
+      if (e.code === 'auth' && manual) cloudReconnectToast(f, e.message);
+      else if (manual) toast(e.code === 'offline' ? 'You\'re offline. Changes stay on this device until you\'re back online' : `Sync failed: ${e.message}`, 'warn');
+    }
+  })().finally(() => { f.syncing = null; });
+  return f.syncing;
+}
+let lastAutoSync = 0;
+function autoSync() {
+  if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+  if (Date.now() - lastAutoSync < 30000) return;
+  lastAutoSync = Date.now();
+  for (const f of unlockedFiles()) if (storage.isCloud(f.handle)) syncNow(f);
+}
+document.addEventListener('visibilitychange', autoSync);
+setInterval(autoSync, 3 * 60000);
+
+/** Fingerprint / face unlock for one vault on this device: show its state, turn it on or off. */
+async function biometricModal(f = S.file) {
+  if (!f?.db) return;
+  const bio = await import('./platform/biometric.js');
+  if (!(await bio.available())) return toast('This device has no fingerprint, face or PIN unlock that MXPass can use', 'warn');
+  const on = await bio.has(f.key);
+  const parts = E.credentialParts(f.db);
+  let close;
+  close = modal('Fingerprint / face unlock', h('div', { class: 'stack' },
+    h('p', { class: 'muted' }, on
+      ? `On for ${f.name} on this device. You can still unlock with your master password at any time.`
+      : `Unlock ${f.name} on this device with your fingerprint, face or device PIN (Windows Hello, Touch ID, Android). Your master key is encrypted with a key only this device's secure hardware can produce after a successful check. Nothing leaves the device.`),
+    on ? null : h('p', { class: 'note small' }, 'Anyone who can unlock this device with their fingerprint or face will be able to open this vault. Keep your master password: you still need it on other devices, and if the master key changes.'),
+    parts.chalResp ? h('p', { class: 'error-text' }, 'This vault uses a YubiKey, which fingerprint unlock can\'t replace.') : null,
+    h('div', { class: 'row end wrap' },
+      h('button', { class: 'btn', onclick: () => close() }, 'Close'),
+      on
+        ? h('button', { class: 'btn danger', onclick: async () => { await bio.remove(f.key); close(); toast('Fingerprint unlock turned off for this vault'); } }, 'Turn off')
+        : h('button', { class: 'btn primary', disabled: parts.chalResp, onclick: async (e) => {
+          e.currentTarget.disabled = true;
+          try {
+            await bio.enable(f.key, f.name, parts);
+            close();
+            toast(`Fingerprint unlock is on for ${f.name}`, 'ok');
+          } catch (ex) {
+            e.currentTarget.disabled = false;
+            if (ex.code !== 'cancelled') toast(ex.message, 'error');
+          }
+        } }, icon('finger', 16), 'Turn on'))));
+}
 
 /**
  * Upload a vault to its cloud file without fuss. The upload only replaces the revision we last saw;
@@ -845,6 +1022,7 @@ async function lock() {
     }
   }
   S.entry = null; S.group = null; S.editing = false;
+  autofillSync();
   const f = S.file && !S.file.db ? S.file : S.files.find((x) => !x.db);
   if (f) renderUnlock({ name: f.name, data: f.lockedBlob, handle: f.handle, lockedFile: f });
 }
@@ -855,6 +1033,15 @@ function unlockFile(f) {
 
 Object.assign(actions, {
   save, saveAll, lock, closeVault, closeFile, markDirty, canAutoSave, downloadCopy, unlockFile, saveToCloud, openCloud: openCloudFlow, cloudOn: () => cloud.enabled(),
+  biometric: biometricModal, bioOn: () => !!S.bioAvailable, syncNow, autofillSync,
+  // Switch language without reloading: rebuild the current screen in the new language.
+  relocalize: async () => {
+    await loadLanguage(S.settings.lang);
+    closeAllModals();
+    if (unlockedFiles().length && S.screen !== 'locked') renderVault(app); else renderWelcome();
+    toast(t('Language changed'), 'ok');
+  },
+  emergencyKit: async (f = S.file) => { if (f?.db) (await import('./ui/emergency.js')).emergencyKitModal(f, E.credentialParts(f.db)); },
   openAnother: openFlow, newDatabase: () => createFlow(), openDemo, showOpenScreen: renderWelcome,
 });
 
@@ -958,7 +1145,7 @@ async function openShared() {
   if (!opened) toast('Nothing was shared. Share a .kdbx file to MXPass from your Files app', 'warn');
 }
 
-tryRestore().then(async (ok) => {
+loadLanguage(S.settings.lang).catch(() => {}).then(() => tryRestore()).then(async (ok) => {
   if (!ok) await renderWelcome();
   warmUp();
   if (startAction === 'shared') await openShared().catch((e) => toast(`Couldn't open the shared file: ${e.message}`, 'error'));
