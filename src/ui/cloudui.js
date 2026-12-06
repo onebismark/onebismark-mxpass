@@ -1,5 +1,6 @@
 // Cloud storage UI (optional feature, off by default).
 import { h, clear, icon } from './dom.js';
+import { t } from '../i18n/i18n.js';
 import { S, storeSettings, toast, modal, closeModal, confirmBox, passwordInput, put, fmtDate, humanSize } from './common.js';
 import * as cloud from '../platform/cloud.js';
 import { builtInKey, clientId, setUserKey } from '../cloud/config.js';
@@ -120,15 +121,15 @@ export function webdavModal(done) {
   modal('Add a WebDAV server', h('form', { class: 'stack', onsubmit: async (e) => {
     e.preventDefault();
     err.textContent = '';
-    btn.disabled = true; btn.textContent = 'Checking…';
+    btn.disabled = true; btn.textContent = t('Checking…');
     try {
       const r = await cloud.addWebdav({ url: url.trim(), user: user.trim(), pass, remember });
       closeModal();
       toast(`Connected to ${r.label}: ${r.files} vault file${r.files === 1 ? '' : 's'} found`, 'ok');
       done?.(r);
     } catch (ex) {
-      err.textContent = ex.message;
-      btn.disabled = false; btn.textContent = 'Connect';
+      err.textContent = t(ex.message);
+      btn.disabled = false; btn.textContent = t('Connect');
     }
   } },
   h('p', { class: 'muted small' }, 'Nextcloud, ownCloud, Synology, Apache and other WebDAV servers. Enter a folder (or a single .kdbx file) address. The server must allow this site via CORS.'),

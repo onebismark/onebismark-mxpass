@@ -32,7 +32,7 @@ export function chromePath() {
   }
   throw new Error('Chrome not found: set CHROME_PATH');
 }
-export const launch = (opts = {}) => chromium.launch({ executablePath: chromePath(), args: ['--no-sandbox'], ...opts });
+export const launch = (opts = {}) => chromium.launch({ executablePath: chromePath(), args: ['--no-sandbox', '--lang=en-US'], ...opts });
 
 export const hasKeepassxc = (() => { try { execSync('command -v keepassxc-cli'); return true; } catch { return false; } })();
 

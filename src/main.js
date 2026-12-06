@@ -7,6 +7,7 @@ import {
   AUTOLOCK_CHOICES, clampAutoLock, storeSettings, applyFontSize, fmtDate, humanSize, overlayRoot, previewWithPassword,
 } from './ui/common.js';
 import { KDF_PRESETS } from './core/kdf.js';
+import { loadLanguage, t } from './i18n/i18n.js';
 import { isKdb, convertKdb, sniffFile } from './core/kdb-detect.js';
 import { strength } from './core/strength.js';
 import { generatePassphrase, ensureWords } from './core/generator.js';
@@ -302,7 +303,7 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
   const keyLabel = h('span', { class: 'muted small' }, 'No key file');
   const forgetBtn = h('button', { type: 'button', class: 'btn small ghost', hidden: true, onclick: async () => {
     await device.forgetKeyFile(key).catch(() => {});
-    keyFile = null; keyLabel.textContent = 'No key file'; forgetBtn.hidden = true;
+    keyFile = null; keyLabel.textContent = t('No key file'); forgetBtn.hidden = true;
     toast('Key file forgotten on this device');
   } }, 'Forget');
   const err = h('p', { class: 'error-text' });
@@ -316,7 +317,7 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
     const c = makeCredentials(pw, kf);
     if (ykSlot) {
       const yk = await import('./platform/yubikey-host.js');
-      await c.setChallengeResponse(yk.challengeFn(ykSlot, { onTouch: () => { info.hidden = false; info.textContent = 'Touch your YubiKey (it\'s blinking).'; } }));
+      await c.setChallengeResponse(yk.challengeFn(ykSlot, { onTouch: () => { info.hidden = false; info.textContent = t('Touch your YubiKey (it\'s blinking).'); } }));
     }
     return c;
   }
@@ -357,7 +358,7 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
     err.textContent = '';
     button.disabled = true;
     const label = button.lastChild.textContent;
-    button.lastChild.textContent = 'Unlocking…';
+    button.lastChild.textContent = t('Unlocking…');
     try {
       const db = await getDb();
       S.lastActivity = Date.now();
@@ -385,7 +386,7 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
     } catch (ex) {
       const code = ex?.code || '';
       info.hidden = true;
-      if (code !== 'cancelled') err.textContent = code === 'InvalidKey' ? `Wrong master password${ykSlot ? ', key file or YubiKey' : ' or key file'}.` : code === 'no-yubikey' || code === 'timeout' ? ex.message : `Could not open: ${ex.message || ex}`;
+      if (code !== 'cancelled') err.textContent = t(code === 'InvalidKey' ? `Wrong master password${ykSlot ? ', key file or YubiKey' : ' or key file'}.` : code === 'no-yubikey' || code === 'timeout' ? ex.message : `Could not open: ${ex.message || ex}`);
       button.disabled = false;
       button.lastChild.textContent = label;
       if (button === btn) pwEl.select();
@@ -410,7 +411,7 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
             type: 'button', class: 'btn small',
             onclick: async () => {
               const f = await storage.openKeyFile();
-              if (f) { keyFile = new Uint8Array(f.data); keyName = f.name; keyLabel.textContent = `Key file: ${f.name}`; }
+              if (f) { keyFile = new Uint8Array(f.data); keyName = f.name; keyLabel.textContent = t(`Key file: ${f.name}`); }
             },
           }, icon('key', 15), 'Key file…')),
         S.settings.rememberKeyFiles ? h('label', { class: 'check small' }, h('input', { type: 'checkbox', checked: rememberKey, onchange: (e) => (rememberKey = e.target.checked) }), 'Remember the key file on this device') : null,
@@ -434,7 +435,7 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
     const kf = await device.getKeyFile(key).catch(() => null);
     if (kf && !keyFile) {
       keyFile = new Uint8Array(kf.data); keyName = kf.name;
-      keyLabel.textContent = `Key file: ${kf.name} (remembered)`;
+      keyLabel.textContent = t(`Key file: ${kf.name} (remembered)`);
       forgetBtn.hidden = false;
     }
   }
@@ -452,17 +453,17 @@ function createFlow({ name: initialName = 'My Vault', importFile = null } = {}) 
   const submit = async (e) => {
     e.preventDefault();
     err.textContent = '';
-    if (pw !== pw2) return (err.textContent = 'Passwords do not match.');
-    if (!pw && keyMode === 'none') return (err.textContent = 'Set a master password, a key file, or both.');
+    if (pw !== pw2) return (err.textContent = t('Passwords do not match.'));
+    if (!pw && keyMode === 'none') return (err.textContent = t('Set a master password, a key file, or both.'));
     if (pw && strength(pw).score < 2 && !(await confirmBox('Weak master password', 'This master password is easy to guess. Use it anyway?', 'Use anyway', true))) return;
     try {
       if (keyMode === 'generate') {
         keyFile = await generateKeyFile();
         toast('Save your key file somewhere safe. Without it the vault cannot be opened.', 'warn');
         const kh = await storage.saveAs(`${name.replace(/[^\w\- ]/g, '') || 'vault'}.keyx`, keyFile, 'key');
-        if (!kh) return (err.textContent = 'Key file was not saved, so the vault was not created.');
+        if (!kh) return (err.textContent = t('Key file was not saved, so the vault was not created.'));
       }
-      if (keyMode === 'existing' && !keyFile) return (err.textContent = 'Choose a key file first.');
+      if (keyMode === 'existing' && !keyFile) return (err.textContent = t('Choose a key file first.'));
       await ready();
       const creds = makeCredentials(pw, keyMode === 'none' ? null : keyFile);
       if (ykSlot) {
@@ -533,10 +534,10 @@ function createFlow({ name: initialName = 'My Vault', importFile = null } = {}) 
         keyInfo.textContent = '';
         if (keyMode === 'existing') {
           const f = await storage.openKeyFile();
-          if (f) { keyFile = new Uint8Array(f.data); keyInfo.textContent = `Using ${f.name}`; }
+          if (f) { keyFile = new Uint8Array(f.data); keyInfo.textContent = t(`Using ${f.name}`); }
           else { e.target.value = keyMode = 'none'; }
         }
-        if (keyMode === 'generate') keyInfo.textContent = 'A new .keyx file will be created. You\'ll be asked where to save it.';
+        if (keyMode === 'generate') keyInfo.textContent = t('A new .keyx file will be created. You\'ll be asked where to save it.');
       } },
       h('option', { value: 'none' }, 'None (password only)'),
       h('option', { value: 'generate' }, 'Generate a new key file'),
@@ -1020,6 +1021,13 @@ function unlockFile(f) {
 Object.assign(actions, {
   save, saveAll, lock, closeVault, closeFile, markDirty, canAutoSave, downloadCopy, unlockFile, saveToCloud, openCloud: openCloudFlow, cloudOn: () => cloud.enabled(),
   biometric: biometricModal, bioOn: () => !!S.bioAvailable, syncNow,
+  // Switch language without reloading: rebuild the current screen in the new language.
+  relocalize: async () => {
+    await loadLanguage(S.settings.lang);
+    closeAllModals();
+    if (unlockedFiles().length && S.screen !== 'locked') renderVault(app); else renderWelcome();
+    toast(t('Language changed'), 'ok');
+  },
   emergencyKit: async (f = S.file) => { if (f?.db) (await import('./ui/emergency.js')).emergencyKitModal(f, E.credentialParts(f.db)); },
   openAnother: openFlow, newDatabase: () => createFlow(), openDemo, showOpenScreen: renderWelcome,
 });
@@ -1124,7 +1132,7 @@ async function openShared() {
   if (!opened) toast('Nothing was shared. Share a .kdbx file to MXPass from your Files app', 'warn');
 }
 
-tryRestore().then(async (ok) => {
+loadLanguage(S.settings.lang).catch(() => {}).then(() => tryRestore()).then(async (ok) => {
   if (!ok) await renderWelcome();
   warmUp();
   if (startAction === 'shared') await openShared().catch((e) => toast(`Couldn't open the shared file: ${e.message}`, 'error'));

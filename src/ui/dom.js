@@ -1,5 +1,11 @@
 // Tiny DOM builder. Everything goes through textContent / properties — never innerHTML —
 // so data inside a database (titles, notes, URLs) can never inject script.
+// UI text and labels are translated here (i18n); vault data goes in with raw() and never is.
+import { t } from '../i18n/i18n.js';
+
+const TRANSLATED_ATTRS = new Set(['title', 'placeholder', 'aria-label', 'alt']);
+/** Text that must stay exactly as written (vault data): never translated. */
+export const raw = (s) => document.createTextNode(s == null ? '' : String(s));
 
 export function h(tag, attrs, ...children) {
   const el = document.createElement(tag);
@@ -11,7 +17,7 @@ export function h(tag, attrs, ...children) {
       else if (k === 'value' || k === 'checked' || k === 'disabled' || k === 'selected') el[k] = v;
       else if (k === 'ref') v(el);
       else if (k === 'dataset') Object.assign(el.dataset, v);
-      else el.setAttribute(k, v === true ? '' : String(v));
+      else el.setAttribute(k, v === true ? '' : TRANSLATED_ATTRS.has(k) ? t(String(v)) : String(v));
     }
   }
   append(el, children);
@@ -23,7 +29,7 @@ function append(el, children) {
     if (c == null || c === false) continue;
     if (Array.isArray(c)) append(el, c);
     else if (c instanceof Node) el.appendChild(c);
-    else el.appendChild(document.createTextNode(String(c)));
+    else el.appendChild(document.createTextNode(t(String(c))));
   }
 }
 

@@ -1,4 +1,5 @@
-import { h, clear, icon, logo } from './dom.js';
+import { h, clear, icon, logo, raw } from './dom.js';
+import { t } from '../i18n/i18n.js';
 import {
   S, actions, toast, copy, confirmBox, passwordInput, strengthMeter, put, fmtDate, hostOf, itemIcon,
   storeSettings, themeToggle, download, humanSize, closeAllModals, overlayRoot, fileOf, setActiveFile, unlockedFiles, topModal, promptBox,
@@ -174,7 +175,7 @@ export function renderVault(app) {
     if (cloudFile) {
       const l = syncLabel(S.file);
       syncEl.className = `sync-pill ${l.cls}`;
-      syncEl.lastChild.textContent = l.text;
+      syncEl.lastChild.textContent = t(l.text);
       syncEl.title = `${l.text}. Click to sync now`;
       syncEl.setAttribute('aria-label', syncEl.title);
     }
@@ -281,14 +282,14 @@ export function renderVault(app) {
           h('button', { class: `color-chip ${S.filter === `color:${n}` ? 'on' : ''}`, title: `${n} (${colors.get(n)})`, onclick: () => selectFilter(`color:${n}`), ref: (el) => (el.style.background = c) })))] : null,
       tags.size ? [h('div', { class: 'side-head' }, h('span', null, 'Tags')),
         h('div', { class: 'tag-cloud' }, [...tags].sort((a, b) => a[0].localeCompare(b[0])).map(([t, n]) =>
-          h('button', { class: `tag tag-btn ${S.filter === `tag:${t}` ? 'on' : ''}`, onclick: () => selectFilter(`tag:${t}`), oncontextmenu: (ev) => { ev.preventDefault(); actions.tagMenu?.(ev.currentTarget, t); } }, `${t} · ${n}`)))] : null);
+          h('button', { class: `tag tag-btn ${S.filter === `tag:${t}` ? 'on' : ''}`, onclick: () => selectFilter(`tag:${t}`), oncontextmenu: (ev) => { ev.preventDefault(); actions.tagMenu?.(ev.currentTarget, t); } }, raw(`${t} · ${n}`))))] : null);
   }
 
   function renderFileTree(f, multi) {
     const head = h('div', { class: `file-head ${f === S.file ? 'current' : ''}` },
       h('span', { class: 'file-dot', ref: (el) => (el.style.background = f.color) }),
       h('button', { class: 'file-name', title: `${f.name}${storage.isDevice(f.handle) ? ' (stored on this device)' : storage.isCloud(f.handle) ? ` (${f.handle.path || f.name}${f.pendingUpload ? ', waiting to upload' : ''})` : ''}`, onclick: () => (f.db ? selectGroup(f.db.getDefaultGroup()) : actions.unlockFile(f)) },
-        storage.isCloud(f.handle) ? icon('cloud', 12) : null, f.name, h('span', { class: 'dirty-dot', dataset: { fileDirty: f.id }, hidden: !f.dirty }, ' ●')),
+        storage.isCloud(f.handle) ? icon('cloud', 12) : null, raw(f.name), h('span', { class: 'dirty-dot', dataset: { fileDirty: f.id }, hidden: !f.dirty }, ' ●')),
       f.db ? h('button', { class: 'icon-btn small', title: 'Vault menu', onclick: (e) => fileMenu(e.currentTarget, f) }, icon('menu', 15))
         : h('button', { class: 'btn small', onclick: () => actions.unlockFile(f) }, icon('lock', 13), 'Unlock'));
     if (!f.db) return h('div', { class: 'file-block locked' }, head);
@@ -308,7 +309,7 @@ export function renderVault(app) {
           ...dropTarget(g),
           onclick: () => selectGroup(g),
           ondblclick: () => { if (!fro) { activate(g); groupModal(g); } },
-        }, itemIcon(fdb, g, { size: 22 }), h('span', { class: 'gname' }, depth === 0 && multi ? 'All groups' : g.name || '(unnamed)'), g.entries.length ? h('span', { class: 'count' }, g.entries.length) : null),
+        }, itemIcon(fdb, g, { size: 22 }), h('span', { class: 'gname' }, depth === 0 && multi ? 'All groups' : g.name ? raw(g.name) : '(unnamed)'), g.entries.length ? h('span', { class: 'count' }, g.entries.length) : null),
         ...g.groups.map((c) => node(c, depth + 1)),
       ];
     };
@@ -462,7 +463,7 @@ export function renderVault(app) {
             h('button', { class: 'btn small primary new-entry', onclick: () => addEntry(), title: 'New entry (Ctrl+N)' }, icon('plus', 15), 'New')] : null)));
     if (binView && S.group.groups.length) {
       put(list, h('div', { class: 'entries' }, S.group.groups.map((g) => h('div', { class: 'entry bin-group' },
-        itemIcon(db, g), h('span', { class: 'entry-text' }, h('span', { class: 'entry-title' }, g.name), h('span', { class: 'entry-sub' }, 'Group')),
+        itemIcon(db, g), h('span', { class: 'entry-text' }, h('span', { class: 'entry-title' }, raw(g.name)), h('span', { class: 'entry-sub' }, 'Group')),
         ro ? null : h('button', { class: 'btn small', onclick: () => { db.move(g, db.getDefaultGroup()); actions.markDirty(); renderAll(); } }, 'Restore')))));
     }
     if (!entries.length) {
@@ -487,8 +488,8 @@ export function renderVault(app) {
       },
       itemIcon(ef?.db || db, e),
       h('span', { class: 'entry-text' },
-        h('span', { class: 'entry-title' }, title),
-        h('span', { class: 'entry-sub' }, [sub, where].filter(Boolean).join(' · '))),
+        h('span', { class: 'entry-title' }, title === '(untitled)' ? title : raw(title)),
+        h('span', { class: 'entry-sub' }, raw([sub, where].filter(Boolean).join(' · ')))),
       h('span', { class: 'badges' },
         multi ? h('span', { class: 'file-dot sm', title: ef?.name, ref: (el) => (el.style.background = ef?.color || 'transparent') }) : null,
         color ? h('span', { class: 'color-dot', title: color, ref: (el) => (el.style.background = COLORS.find(([n]) => n === color)[1]) }) : null,
@@ -516,7 +517,7 @@ export function renderVault(app) {
         onclick: () => selectEntry(e), ondblclick: () => copy(getField(e, 'Password'), 'Password'),
         onkeydown: (ev) => { if (ev.key === 'Enter') selectEntry(e); },
       },
-      h('td', { class: 'td-title' }, itemIcon(fileOf(e)?.db || db, e, { size: 24 }), h('span', null, getField(e, 'Title') || '(untitled)')),
+      h('td', { class: 'td-title' }, itemIcon(fileOf(e)?.db || db, e, { size: 24 }), h('span', null, getField(e, 'Title') ? raw(getField(e, 'Title')) : '(untitled)')),
       h('td', null, getField(e, 'UserName')),
       h('td', null, hostOf(getField(e, 'URL'))),
       h('td', { class: 'mono small' }, fmtDate(e.times.lastModTime)),
@@ -542,7 +543,7 @@ export function renderVault(app) {
     const row = (label, value, opts = {}) => {
       if (!value && !opts.always) return null;
       const hidden = opts.secret && masked;
-      const valEl = h('span', { class: `val ${opts.mono ? 'mono' : ''} ${hidden ? 'masked' : ''}` }, hidden ? '••••••••••••' : value);
+      const valEl = h('span', { class: `val ${opts.mono ? 'mono' : ''} ${hidden ? 'masked' : ''}` }, hidden ? '••••••••••••' : raw(value));
       let shown = !hidden;
       return h('div', { class: 'kv' },
         h('span', { class: 'k' }, label),
@@ -571,7 +572,7 @@ export function renderVault(app) {
         backBtn(),
         itemIcon(db, e, { size: 52, big: true }),
         h('div', { class: 'detail-title' },
-          h('h2', null, getField(e, 'Title') || '(untitled)'),
+          h('h2', null, getField(e, 'Title') ? raw(getField(e, 'Title')) : '(untitled)'),
           h('span', { class: 'muted small' }, e.parentGroup?.name || '')),
         h('div', { class: 'detail-actions' },
           ro ? null : inBin
@@ -598,9 +599,9 @@ export function renderVault(app) {
         row('Website', url, { link: /^https?:\/\//i.test(url) }),
         ...customFieldNames(e).map((k) => row(k, getField(e, k), { secret: isProtected(e, k), mono: isProtected(e, k) })),
         e.times.expires && e.times.expiryTime ? h('div', { class: 'kv' }, h('span', { class: 'k' }, 'Expires'), h('span', { class: `val ${expired ? 'bad-text' : ''}` }, fmtDate(e.times.expiryTime, true))) : null,
-        e.tags.length ? h('div', { class: 'kv' }, h('span', { class: 'k' }, 'Tags'), h('span', { class: 'val tags' }, e.tags.map((t) => h('button', { class: 'tag tag-btn', onclick: () => selectFilter(`tag:${t}`) }, t)))) : null),
+        e.tags.length ? h('div', { class: 'kv' }, h('span', { class: 'k' }, 'Tags'), h('span', { class: 'val tags' }, e.tags.map((t) => h('button', { class: 'tag tag-btn', onclick: () => selectFilter(`tag:${t}`) }, raw(t))))) : null),
       pk ? h('div', { class: 'card' },
-        h('div', { class: 'kv' }, h('span', { class: 'k' }, 'Passkey'), h('span', { class: 'val' }, icon('passkey', 15), ' ', pk.relyingParty)),
+        h('div', { class: 'kv' }, h('span', { class: 'k' }, 'Passkey'), h('span', { class: 'val' }, icon('passkey', 15), ' ', raw(pk.relyingParty))),
         row('Passkey user', pk.username),
         h('p', { class: 'muted small pad' }, 'Passkeys saved by KeePassXC or KeePassDX are kept intact. Signing in with them happens in those apps or their browser integration.')) : null,
       atts.length ? h('div', { class: 'card' },
@@ -608,7 +609,7 @@ export function renderVault(app) {
         atts.map(([name, b]) => {
           const bytes = binaryBytes(b);
           return h('div', { class: 'kv att' },
-            h('span', { class: 'val' }, name), h('span', { class: 'muted small' }, humanSize(bytes.length)),
+            h('span', { class: 'val' }, raw(name)), h('span', { class: 'muted small' }, humanSize(bytes.length)),
             h('span', { class: 'kv-actions' },
               /\.(png|jpe?g|gif|webp|bmp|ico|avif|txt|md|log|csv|json|xml|ini|conf|cfg|pem|pub|asc|key|yaml|yml)$/i.test(name)
                 ? h('button', { class: 'icon-btn small', title: 'Preview', onclick: () => attachmentPreview(name, binaryBytes(b)) }, icon('eye', 16)) : null,
@@ -624,10 +625,10 @@ export function renderVault(app) {
         otpCodeEl.textContent = formatCode(await otpCode(otp));
         if (otp.type !== 'hotp') {
           const left = secondsLeft(otp);
-          otpRing.textContent = `${left}s`;
+          otpRing.textContent = t(`${left}s`);
           otpRing.classList.toggle('low', left <= 5);
         }
-      } catch { otpCodeEl.textContent = 'invalid secret'; }
+      } catch { otpCodeEl.textContent = t('invalid secret'); }
     }
     if (otp) { tick(); if (otp.type !== 'hotp') totpTimer = setInterval(tick, 1000); }
   }
@@ -731,10 +732,10 @@ export function renderVault(app) {
     const submit = async (ev) => {
       ev.preventDefault();
       err.textContent = '';
-      if (f.otp.trim()) { try { parseOtp(f.otp); } catch (x) { return (err.textContent = `2FA: ${x.message}`); } }
+      if (f.otp.trim()) { try { parseOtp(f.otp); } catch (x) { return (err.textContent = t(`2FA: ${x.message}`)); } }
       const names = custom.map((c) => c.k.trim()).filter(Boolean);
-      if (new Set(names).size !== names.length) return (err.textContent = 'Custom field names must be unique.');
-      if (names.some((n) => ['Title', 'UserName', 'Password', 'URL', 'Notes', 'otp'].includes(n))) return (err.textContent = 'That custom field name is reserved.');
+      if (new Set(names).size !== names.length) return (err.textContent = t('Custom field names must be unique.'));
+      if (names.some((n) => ['Title', 'UserName', 'Password', 'URL', 'Notes', 'otp'].includes(n))) return (err.textContent = t('That custom field name is reserved.'));
       if (!isNew) e.pushHistory();
       for (const k of ['Title', 'UserName', 'Password', 'URL', 'Notes']) setField(e, k, f[k]);
       const oldOtp = entryOtp(e);

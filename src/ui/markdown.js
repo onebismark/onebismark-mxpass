@@ -2,7 +2,7 @@
 // Builds DOM nodes directly (no innerHTML), so notes from an untrusted database can't inject
 // script or styles. Supports: headings, bold, italic, strike, inline code, code blocks,
 // bullet/numbered lists, task lists, quotes, horizontal rules and http(s)/mailto links.
-import { h } from './dom.js';
+import { h, raw } from './dom.js';
 
 function inline(text, onLink) {
   const out = [];
@@ -10,9 +10,9 @@ function inline(text, onLink) {
   const re = /(`[^`]+`)|(\*\*[^*]+\*\*|__[^_]+__)|(~~[^~]+~~)|(\*[^*\s][^*]*\*|_[^_\s][^_]*_)|(\[[^\]]+\]\([^)\s]+\))|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
   let last = 0, m;
   while ((m = re.exec(text))) {
-    if (m.index > last) out.push(text.slice(last, m.index));
+    if (m.index > last) out.push(raw(text.slice(last, m.index)));
     const t = m[0];
-    if (m[1]) out.push(h('code', null, t.slice(1, -1)));
+    if (m[1]) out.push(h('code', null, raw(t.slice(1, -1))));
     else if (m[2]) out.push(h('strong', null, ...inline(t.slice(2, -2), onLink)));
     else if (m[3]) out.push(h('del', null, ...inline(t.slice(2, -2), onLink)));
     else if (m[4]) out.push(h('em', null, ...inline(t.slice(1, -1), onLink)));
@@ -20,12 +20,12 @@ function inline(text, onLink) {
       const label = m[5] ? t.slice(1, t.indexOf('](')) : t;
       const url = m[5] ? t.slice(t.indexOf('](') + 2, -1) : t;
       if (/^(https?:|mailto:)/i.test(url)) {
-        out.push(h('a', { href: url, rel: 'noopener noreferrer', onclick: (e) => { e.preventDefault(); onLink?.(url); } }, label));
+        out.push(h('a', { href: url, rel: 'noopener noreferrer', onclick: (e) => { e.preventDefault(); onLink?.(url); } }, raw(label)));
       } else out.push(label);
     }
     last = m.index + t.length;
   }
-  if (last < text.length) out.push(text.slice(last));
+  if (last < text.length) out.push(raw(text.slice(last)));
   return out;
 }
 

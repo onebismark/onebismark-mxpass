@@ -1,5 +1,6 @@
 // Shared UI state + widgets.
 import { h, clear, icon } from './dom.js';
+import { t } from '../i18n/i18n.js';
 import { strength } from '../core/strength.js';
 import { glyphFor } from '../core/icons.js';
 
@@ -13,6 +14,7 @@ export const DEFAULT_SETTINGS = {
   cacheOpened: true, // keep an encrypted offline copy of opened files on this device (KeeWeb-style)
   backupsKeep: 10, // local encrypted backups per database (0 = off)
   rememberKeyFiles: false,
+  lang: 'auto', // interface language (auto = from the browser)
   breachCheck: false, // optional: check passwords against Have I Been Pwned (k-anonymity)
   cloud: false, // optional cloud storage (Dropbox, Google Drive, OneDrive, WebDAV); off = no network at all
   maskPasswords: true, showUsernames: true, markdownNotes: true, tableView: false, showSubgroups: false, fontSize: 'normal',
@@ -262,7 +264,7 @@ export function strengthMeter() {
     const s = strength(pw);
     bar.className = `meter-fill s${s.score}`;
     bar.style.width = pw ? `${Math.max(8, (s.score + 1) * 20)}%` : '0';
-    label.textContent = pw ? `${s.label} · ~${s.bits} bits${s.issues.length ? ' · ' + s.issues[0] : ''}` : '';
+    label.textContent = t(pw ? `${s.label} · ~${s.bits} bits${s.issues.length ? ' · ' + s.issues[0] : ''}` : '');
   };
   return el;
 }

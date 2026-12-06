@@ -1,4 +1,5 @@
 import { h, clear, icon, logo } from './dom.js';
+import { t, LANGS } from '../i18n/i18n.js';
 import {
   S, actions, VERSION, modal, closeModal, confirmBox, toast, copy, passwordInput, strengthMeter, put,
   fmtDate, storeSettings, applyTheme, glyph, customIconUrl, itemIcon,
@@ -44,14 +45,14 @@ export async function generatorModal(onUse) {
     } catch (x) {
       current = '';
       // The word list loads on demand; show the dialog straight away and fill in once it's ready.
-      if (mode === 'passphrase') { out.textContent = 'Loading word list…'; ensureWords().then(() => { if (mode === 'passphrase') regen(); }, () => { out.textContent = 'Word list unavailable'; }); }
-      else out.textContent = x.message;
+      if (mode === 'passphrase') { out.textContent = t('Loading word list…'); ensureWords().then(() => { if (mode === 'passphrase') regen(); }, () => { out.textContent = t('Word list unavailable'); }); }
+      else out.textContent = t(x.message);
       return;
     }
     out.textContent = current;
     const b = mode === 'password' ? poolEntropyBits(o) : mode === 'passphrase' ? passphraseEntropyBits(p)
       : mode === 'pin' ? Math.round(len * Math.log2(10)) : mode === 'hex' ? len * 4 : mode === 'mac' ? 46 : Math.round(len * 4.2);
-    bits.textContent = `~${b} bits of entropy`;
+    bits.textContent = t(`~${b} bits of entropy`);
     persist();
   };
   const applyPreset = (pr) => {
@@ -81,7 +82,7 @@ export async function generatorModal(onUse) {
       const lenLabel = h('span', null, `Length: ${o.length}`);
       put(opts,
         h('label', { class: 'field' }, lenLabel,
-          h('input', { type: 'range', min: 4, max: 128, value: o.length, oninput: (e) => { o.length = +e.target.value; lenLabel.textContent = `Length: ${o.length}`; regen(); } })),
+          h('input', { type: 'range', min: 4, max: 128, value: o.length, oninput: (e) => { o.length = +e.target.value; lenLabel.textContent = t(`Length: ${o.length}`); regen(); } })),
         h('div', { class: 'checks' }, Object.entries(SETS).map(([k, v]) =>
           h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: o[k], onchange: (e) => { o[k] = e.target.checked; regen(); } }), v.label))),
         h('div', { class: 'checks' },
@@ -94,7 +95,7 @@ export async function generatorModal(onUse) {
       const wl = h('span', null, `Words: ${p.words}`);
       put(opts,
         h('label', { class: 'field' }, wl,
-          h('input', { type: 'range', min: 3, max: 12, value: p.words, oninput: (e) => { p.words = +e.target.value; wl.textContent = `Words: ${p.words}`; regen(); } })),
+          h('input', { type: 'range', min: 3, max: 12, value: p.words, oninput: (e) => { p.words = +e.target.value; wl.textContent = t(`Words: ${p.words}`); regen(); } })),
         h('div', { class: 'grid2' },
           h('label', { class: 'field' }, h('span', null, 'Separator'), h('input', { value: p.separator, maxlength: 3, oninput: (e) => { p.separator = e.target.value; regen(); } })),
           h('label', { class: 'field' }, h('span', null, 'Case'),
@@ -106,7 +107,7 @@ export async function generatorModal(onUse) {
       const max = mode === 'pin' ? 12 : mode === 'hex' ? 128 : 64;
       const ll = h('span', null, `Length: ${len}`);
       put(opts, h('label', { class: 'field' }, ll,
-        h('input', { type: 'range', min: 4, max, value: Math.min(len, max), oninput: (e) => { len = +e.target.value; ll.textContent = `Length: ${len}`; regen(); } })));
+        h('input', { type: 'range', min: 4, max, value: Math.min(len, max), oninput: (e) => { len = +e.target.value; ll.textContent = t(`Length: ${len}`); regen(); } })));
     }
   };
   modal('Generator', h('div', { class: 'stack' },
@@ -162,7 +163,7 @@ function breachSection(item) {
     put(out, progress);
     try {
       const { checkBreaches } = await import('../core/breach.js');
-      const found = await checkBreaches(S.db, (done, total) => { progress.textContent = `Checking ${done} of ${total} hash ranges…`; });
+      const found = await checkBreaches(S.db, (done, total) => { progress.textContent = t(`Checking ${done} of ${total} hash ranges…`); });
       clear(out);
       if (!found.length) put(out, h('p', { class: 'ok-text' }, 'None of your passwords appear in known data breaches.'));
       else put(out, h('p', { class: 'muted small' }, `${found.length} password${found.length === 1 ? '' : 's'} appeared in data breaches. Change ${found.length === 1 ? 'it' : 'them'} first: attackers try these lists.`),
@@ -172,7 +173,7 @@ function breachSection(item) {
       put(out, h('p', { class: 'error-text' }, e.message));
     }
     btn.disabled = false;
-    btn.lastChild.textContent = 'Check again';
+    btn.lastChild.textContent = t('Check again');
   } }, icon('shield', 14), h('span', null, 'Check now'));
   put(box, h('p', { class: 'muted small' }, 'Privately checks your passwords against Have I Been Pwned: only 5 characters of each hash leave this device.'), btn, out);
   return box;
@@ -194,6 +195,7 @@ export function settingsModal() {
     h('div', { class: 'grid2' },
       sel('theme', 'Theme', [['dark', 'Dark'], ['light', 'Off-white'], ['system', 'Match system']], () => applyTheme()),
       sel('fontSize', 'Text size', [['small', 'Small'], ['normal', 'Normal'], ['large', 'Large']], () => applyFontSize())),
+    sel('lang', 'Language', LANGS, () => actions.relocalize?.()),
     chk('maskPasswords', 'Hide passwords by default', () => actions.rerender?.()),
     chk('showUsernames', 'Show usernames in the entry list', () => actions.rerender?.()),
     chk('markdownNotes', 'Show notes as formatted text (Markdown)', () => actions.rerender?.()),
@@ -272,8 +274,8 @@ export function changeKeyModal() {
   const keyInfo = h('span', { class: 'muted small' }, 'No key file');
   modal('Change master key', h('form', { class: 'stack', onsubmit: async (e) => {
     e.preventDefault();
-    if (pw !== pw2) return (err.textContent = 'Passwords do not match.');
-    if (!pw && !keyFile) return (err.textContent = 'Set a password, a key file, or both.');
+    if (pw !== pw2) return (err.textContent = t('Passwords do not match.'));
+    if (!pw && !keyFile) return (err.textContent = t('Set a password, a key file, or both.'));
     await changeMasterKey(S.db, pw, keyFile);
     if (storage.isDesktop) {
       const yk = await import('../platform/yubikey-host.js');
@@ -295,11 +297,11 @@ export function changeKeyModal() {
     h('label', { class: 'field' }, h('span', null, 'Confirm'), passwordInput({ onInput: (v) => (pw2 = v) })),
     h('div', { class: 'row between' }, keyInfo,
       h('div', { class: 'row gap' },
-        h('button', { type: 'button', class: 'btn small', onclick: async () => { const f = await storage.openKeyFile(); if (f) { keyFile = new Uint8Array(f.data); keyInfo.textContent = f.name; } } }, 'Use key file…'),
+        h('button', { type: 'button', class: 'btn small', onclick: async () => { const f = await storage.openKeyFile(); if (f) { keyFile = new Uint8Array(f.data); keyInfo.textContent = t(f.name); } } }, 'Use key file…'),
         h('button', { type: 'button', class: 'btn small', onclick: async () => {
           const kf = await generateKeyFile();
           const hnd = await storage.saveAs('mxpass.keyx', kf, 'key');
-          if (hnd) { keyFile = kf; keyInfo.textContent = 'New key file (saved)'; }
+          if (hnd) { keyFile = kf; keyInfo.textContent = t('New key file (saved)'); }
         } }, 'Generate…'))),
     storage.isDesktop ? h('label', { class: 'field' }, h('span', null, 'YubiKey (challenge-response)'),
       h('select', { onchange: (e) => (ykSlot = +e.target.value) },
@@ -512,15 +514,15 @@ export function otpSetupModal(current, title, onSave) {
       Object.assign(st, c);
       render();
       toast('2FA settings imported', 'ok');
-    } catch (x) { err.textContent = x.message; }
+    } catch (x) { err.textContent = t(x.message); }
   };
   const fromImage = async (blob) => {
     err.textContent = '';
     try {
       const data = await decodeQrBlob(blob);
-      if (!data) return (err.textContent = 'No QR code found in that image.');
+      if (!data) return (err.textContent = t('No QR code found in that image.'));
       fill(data);
-    } catch (x) { err.textContent = `Could not read image: ${x.message}`; }
+    } catch (x) { err.textContent = t(`Could not read image: ${x.message}`); }
   };
   const onPaste = (e) => {
     const item = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith('image/'));
@@ -551,7 +553,7 @@ export function otpSetupModal(current, title, onSave) {
             parseOtp(uri);
             onSave(uri);
             finish();
-          } catch (x) { err.textContent = x.message; }
+          } catch (x) { err.textContent = t(x.message); }
         } }, 'Save')))), { onClose: () => document.removeEventListener('paste', onPaste) });
 }
 
@@ -673,13 +675,13 @@ export async function mergeFlow() {
       actions.rerender();
       toast(r.mode === 'merge' ? 'Databases merged (newest changes kept)' : `Imported ${r.count} entries into "${r.group.name}"`, 'ok');
     } catch (x) {
-      err.textContent = x?.code === 'InvalidKey' ? 'Wrong master password or key file.' : x.message;
+      err.textContent = t(x?.code === 'InvalidKey' ? 'Wrong master password or key file.' : x.message);
     }
   } },
     h('p', { class: 'file-pill' }, icon('database', 15), file.name),
     h('p', { class: 'muted small' }, 'Copies of the same database are merged entry by entry, and the newest version of each entry wins. A different database is imported as a new group.'),
     h('label', { class: 'field' }, h('span', null, 'Its master password'), passwordInput({ ref: (el) => (pwEl = el) })),
-    h('div', { class: 'row between' }, keyLabel, h('button', { type: 'button', class: 'btn small', onclick: async () => { const f = await storage.openKeyFile(); if (f) { keyFile = new Uint8Array(f.data); keyLabel.textContent = f.name; } } }, icon('key', 15), 'Key file…')),
+    h('div', { class: 'row between' }, keyLabel, h('button', { type: 'button', class: 'btn small', onclick: async () => { const f = await storage.openKeyFile(); if (f) { keyFile = new Uint8Array(f.data); keyLabel.textContent = t(f.name); } } }, icon('key', 15), 'Key file…')),
     err,
     h('div', { class: 'row end' }, h('button', { type: 'button', class: 'btn', onclick: () => close() }, 'Cancel'), h('button', { type: 'submit', class: 'btn primary' }, 'Merge'))));
 }

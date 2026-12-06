@@ -36,6 +36,7 @@ MXPass covers the KeePassDX feature set and KeeWeb's way of working with files, 
 - **Data-breach check (optional, off by default)** in Password health, using Have I Been Pwned's k-anonymity range API: only the first 5 characters of each password's SHA-1 hash are sent, through the connector page
 - **More importers:** Bitwarden JSON (including password-protected exports, PBKDF2 or Argon2id), 1Password `.1pux` (with attachments and 2FA), Apple Passwords and Proton Pass CSV
 - **YubiKey challenge-response** (Windows apps): HMAC-SHA1 in slot 1 or 2, the same method as KeePassXC and KeeWeb, so a vault protected with a YubiKey opens in all three. Choose it when creating a vault, unlocking, or changing the master key. Browsers can't reach this YubiKey interface, so the web app doesn't offer it
+- **Languages:** English, French, Spanish, Portuguese and Arabic (right to left), picked from your browser or chosen in Settings. Each language loads only when used; your vault data is never translated
 - **Emergency kit:** a printable sheet (or PDF) with the vault's details, a box for the master password, and optionally a QR + text backup of the key file that opens the vault in any KeePass app
 
 **Cloud storage (optional, off by default, new in 1.3)**

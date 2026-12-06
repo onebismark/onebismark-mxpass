@@ -26,6 +26,7 @@ const isProbe = (t) => t.includes('example.com');
 win.on('pageerror', (e) => errors.push(String(e)));
 win.on('console', (m) => { if (m.type() === 'error' && !isProbe(m.text())) errors.push(m.text()); });
 await win.waitForSelector('.welcome-card h1');
+await win.evaluate(() => localStorage.clear()); // runs reuse the same file path: start clean
 
 const probe = await win.evaluate(async () => {
   const r = {};
