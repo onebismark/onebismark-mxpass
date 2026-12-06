@@ -30,6 +30,13 @@ MXPass covers the KeePassDX feature set and KeeWeb's way of working with files, 
 - **Export** to KeePass XML, CSV or a printable HTML page; **demo vault** to try things out
 - **Auto-lock picker** on the unlock and create screens: 5 to 60 minutes in 5-minute steps
 
+**Cloud storage (optional, off by default, new in 1.3)**
+- Open and save vaults in **Dropbox**, **Google Drive**, **OneDrive** or any **WebDAV** server (Nextcloud, ownCloud, Synology…), KeeWeb-style
+- Turn it on in Settings → Cloud storage. Until you do, nothing changes: the app stays blocked from the network
+- Cloud vaults auto-save, keep an offline copy, and work offline: changes are kept on the device and upload when you're back online. Changes made on another device are detected and merged
+- "Your vaults" lists cloud files; "Save to cloud…" moves any open vault into a connected account
+- Web app only. The Windows apps keep files on the computer
+
 **Databases**
 - Create, open and save KeePass **KDBX 4** (opens KDBX 3.1 too). Opens **KeePass 1.x `.kdb`** files and converts them to KDBX 4
 - Master password, **key file**, or both. Generate a new `.keyx` file or use any existing file
@@ -79,7 +86,8 @@ MXPass covers the KeePassDX feature set and KeeWeb's way of working with files, 
 ## Security design
 
 - **Crypto:** Argon2id key derivation (64 MiB / 4 passes by default, 256 MiB "Strong" preset), ChaCha20 encryption, HMAC-SHA256 block integrity. All of it comes from the KDBX 4 spec via [kdbxweb](https://github.com/keeweb/kdbxweb) and [hash-wasm](https://github.com/Daninet/hash-wasm). MXPass contains no home-made crypto.
-- **Your files stay on your devices.** MXPass has no cloud storage on purpose: vaults live in files you pick or in this browser's own storage, and offline copies/backups are the encrypted vault file itself.
+- **Your files stay on your devices** unless you choose otherwise. Vaults live in files you pick or in this browser's own storage, and offline copies/backups are the encrypted vault file itself. Cloud storage is optional and off by default.
+- **How optional cloud storage stays isolated:** the vault app's own CSP is still `connect-src 'none'`. Cloud access lives in a separate connector page (`/cloud`) with its own CSP, loaded in a hidden frame only after you turn cloud storage on. While it's off, the app adds `frame-src 'none'` at startup, so nothing on the page can load the connector. The connector only ever receives the encrypted `.kdbx` bytes; master passwords and unlocked data never leave the vault app. Sign-in uses OAuth (PKCE for Dropbox and OneDrive) in a popup; tokens and saved WebDAV passwords stay in this browser.
 - **Works offline (PWA):** after the first visit, an offline-first service worker serves the whole app from your device, so it opens with no internet. It can be installed as an app, and "Keep offline copy permanently" (Settings) asks the browser never to evict it. The worker only caches MXPass's own files. Vault files are never put in the service-worker cache or uploaded.
 - **No network:** the app never contacts a server. A strict Content-Security-Policy (`connect-src 'none'`) blocks the page from making any network request at all. The Electron build also cancels every non-`file://` request in the main process.
 - **No telemetry**, accounts, analytics, crash reporting or update pings.
@@ -91,6 +99,20 @@ MXPass covers the KeePassDX feature set and KeeWeb's way of working with files, 
 - **Web hardening (Vercel):** CSP, `frame-ancestors 'none'`, HSTS, COOP/CORP, no-referrer, locked-down Permissions-Policy.
 
 > The Windows builds are not code-signed, so Windows SmartScreen will warn on first run ("More info" → "Run anyway"). To remove the warning, sign the exe with a code-signing certificate (set `CSC_LINK` / `CSC_KEY_PASSWORD` for electron-builder).
+
+## Cloud storage setup (for whoever hosts MXPass)
+
+Dropbox, Google and Microsoft only allow sign-in through an app registered with them. Without keys, those three show "Needs an app key": users can paste their own under Settings → Cloud storage → Advanced, and WebDAV works with no setup at all.
+
+The redirect URI is the connector page: `https://<your-domain>/cloud` for the standalone app, or `https://lordbismark.me/tools/mxpass/cloud` on the site.
+
+| Provider | Register at | Settings |
+|---|---|---|
+| Dropbox | [dropbox.com/developers/apps](https://www.dropbox.com/developers/apps) | Scoped access, Full Dropbox; permissions `files.metadata.read`, `files.content.read`, `files.content.write`; add the redirect URI. Apply for production once you pass 50 users |
+| Google Drive | [Google Cloud console → Credentials](https://console.cloud.google.com/apis/credentials) | Enable the Drive API; OAuth client type "Web application"; add the redirect URI and your site as an authorized JavaScript origin. The `drive` scope needs Google's verification for public use |
+| OneDrive | [Microsoft Entra → App registrations](https://entra.microsoft.com/) | Accounts in any org + personal Microsoft accounts; platform "Single-page application" with the redirect URI; delegated `Files.ReadWrite`, `User.Read` |
+
+Build the keys in with environment variables: `VITE_DROPBOX_APP_KEY`, `VITE_GDRIVE_CLIENT_ID`, `VITE_ONEDRIVE_CLIENT_ID` (Vercel project settings for the standalone app; GitHub Actions variables `MXPASS_DROPBOX_APP_KEY`, `MXPASS_GDRIVE_CLIENT_ID`, `MXPASS_ONEDRIVE_CLIENT_ID` in the site repo). These are public client IDs, not secrets.
 
 ## Develop
 

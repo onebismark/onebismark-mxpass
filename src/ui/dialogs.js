@@ -175,6 +175,7 @@ export function settingsModal() {
     device.supported ? sel('backupsKeep', 'Local backups of each database', [[0, 'Off'], [5, 'Keep 5'], [10, 'Keep 10'], [20, 'Keep 20'], [50, 'Keep 50']], null, 'Encrypted copies saved on this device (at most one every 10 minutes). Restore them from Database settings.') : null,
     device.supported ? chk('rememberKeyFiles', 'Remember key files on this device (less secure)', async (on) => { if (!on) { await device.forgetAllKeyFiles().catch(() => {}); toast('Remembered key files deleted'); } }) : null,
     recent.supported ? chk('rememberRecent', 'Remember recently opened files (file locations only)', (on) => recent.setEnabled(on)) : null,
+    h('div', { class: 'stack', ref: (el) => import('./cloudui.js').then((m) => put(el, m.cloudSettingsSection())) }),
     offline.state.supported ? [
       h('h3', { class: 'sec-title' }, 'Offline app'),
       h('p', { class: 'muted small' }, offline.state.ready
@@ -215,7 +216,9 @@ export function aboutModal() {
   modal('About MXPass', h('div', { class: 'stack about' },
     h('div', { class: 'row gap' }, logo(48), h('div', null, h('h3', null, `MXPass ${VERSION}`), h('p', { class: 'muted' }, 'Made by Markmix Digital'))),
     h('ul', { class: 'facts' },
-      h('li', null, 'Fully offline. The app never contacts a server, and its Content Security Policy blocks connections to any outside address.'),
+      h('li', null, S.settings.cloud
+        ? 'Cloud storage is on: a separate connector page reaches only the cloud accounts you connected, and only with the encrypted vault file. The vault app itself stays blocked from the network.'
+        : 'Fully offline. The app never contacts a server, and its Content Security Policy blocks connections to any outside address. Optional cloud storage is off.'),
       h('li', null, 'Opens KeePass KDBX 3.1 / 4.x and KeePass 1.x (.kdb) files, and saves KDBX 4, the same format KeePass, KeePassXC and KeePassDX use.'),
       h('li', null, 'Argon2id / Argon2d / AES-KDF, ChaCha20 or AES-256, HMAC-SHA256 integrity.'),
       h('li', null, 'Passwords stay XOR-protected in memory, the clipboard auto-clears, and the vault auto-locks.'),

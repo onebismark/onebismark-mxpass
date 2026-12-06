@@ -13,8 +13,23 @@ export const CSP = [
   "img-src 'self' data: blob:",
   "font-src 'self'",
   "connect-src 'none'", // the app makes no network requests at all
+  // The only frame is the optional cloud connector (same origin). While cloud storage is off the app
+  // adds frame-src 'none' at startup, so nothing on the page can reach the network.
+  "frame-src 'self'",
   "worker-src 'self'",
   "manifest-src 'self'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "object-src 'none'",
+].join('; ');
+
+// The cloud connector page (only loaded when the user turns cloud storage on). It may reach HTTPS
+// services (the user's Dropbox / Google Drive / OneDrive / WebDAV server), and nothing else on the page.
+export const CLOUD_CSP = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "connect-src https: http://localhost:* http://127.0.0.1:*",
   "base-uri 'none'",
   "form-action 'none'",
   "object-src 'none'",
@@ -28,8 +43,8 @@ const SITE_BASE = '/tools/mxpass/';
 const SITE_PAGE = '/tools/mxpass';
 
 function targetFor(mode) {
-  if (mode === 'site') return { base: SITE_BASE, page: SITE_PAGE, swFile: 'mxpass-sw.js', swUrl: '/tools/mxpass-sw.js', swScope: SITE_PAGE, outDir: 'dist-site' };
-  return { base: './', page: './', swFile: 'sw.js', swUrl: './sw.js', swScope: './', outDir: 'dist' };
+  if (mode === 'site') return { base: SITE_BASE, page: SITE_PAGE, cloud: `${SITE_PAGE}/cloud`, swFile: 'mxpass-sw.js', swUrl: '/tools/mxpass-sw.js', swScope: SITE_PAGE, outDir: 'dist-site' };
+  return { base: './', page: './', cloud: '/cloud', swFile: 'sw.js', swUrl: './sw.js', swScope: './', outDir: 'dist' };
 }
 
 function securityPlugin(isTauri, t) {
@@ -37,6 +52,9 @@ function securityPlugin(isTauri, t) {
     name: 'mxpass-security',
     apply: 'build',
     transformIndexHtml(html, ctx) {
+      if (/cloud\.html$/.test(ctx?.filename || ctx?.path || '')) {
+        return html.replace('<meta charset="UTF-8" />', `<meta charset="UTF-8" />\n    <meta http-equiv="Content-Security-Policy" content="${CLOUD_CSP}" />`);
+      }
       // Preload the two most-used fonts so text renders in its final font straight away.
       const fonts = Object.keys(ctx?.bundle || {}).filter((f) => /(syne-latin-600|jetbrains-mono-latin-400)-normal.*\.woff2$/.test(f));
       const preload = fonts.map((f) => `<link rel="preload" href="${t.base.startsWith('/') ? t.base : './'}${f}" as="font" type="font/woff2" crossorigin />`).join('\n    ');
@@ -85,8 +103,8 @@ function securityPlugin(isTauri, t) {
       // Offline-first service worker. It precaches the whole app at install, answers every request
       // in its scope from the cache (no network needed after the first visit), and makes no other
       // requests. A new version is fetched in the background and applies when the user chooses.
-      const files = Object.keys(bundle).filter((f) => !f.endsWith('.map') && f !== 'index.html');
-      const assets = [t.page, ...files.map(url), url('icon.svg'), url('icon-192.png'), url('icon-512.png'), url('icon-maskable-512.png'), url('manifest.webmanifest')];
+      const files = Object.keys(bundle).filter((f) => !f.endsWith('.map') && f !== 'index.html' && f !== 'cloud.html');
+      const assets = [t.page, t.cloud, ...files.map(url), url('icon.svg'), url('icon-192.png'), url('icon-512.png'), url('icon-maskable-512.png'), url('manifest.webmanifest')];
       const version = createHash('sha256').update(files.sort().join('|')).digest('hex').slice(0, 12);
       this.emitFile({
         type: 'asset',
@@ -97,6 +115,7 @@ function securityPlugin(isTauri, t) {
 const VERSION = '${version}';
 const CACHE = 'mxpass-' + VERSION;
 const PAGE = new URL(${JSON.stringify(t.page)}, self.location).href;
+const CLOUD = new URL(${JSON.stringify(t.cloud)}, self.location).href; // optional cloud connector page
 const ASSETS = ${JSON.stringify(assets)}.map((u) => new URL(u, self.location).href);
 const SCOPE = self.registration.scope;
 
@@ -123,6 +142,10 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return;
   const u = new URL(req.url);
   if (u.origin !== self.location.origin || !u.href.startsWith(SCOPE)) return;
+  if (req.mode === 'navigate' && u.pathname === new URL(CLOUD).pathname) {
+    e.respondWith(caches.match(CLOUD, { ignoreVary: true }).then((r) => r || fetch(req)));
+    return;
+  }
   if (req.mode === 'navigate') {
     // App shell: always the cached page, instantly, online or offline.
     e.respondWith(caches.match(PAGE, { ignoreVary: true }).then((r) => r || fetch(req)));
@@ -150,6 +173,7 @@ export default defineConfig(({ mode }) => {
     define: {
       __MX_SW__: JSON.stringify({ url: t.swUrl, scope: t.swScope }),
       __MX_SITE__: JSON.stringify(mode === 'site'),
+      __MX_CLOUD_PATH__: JSON.stringify(t.cloud),
     },
     build: {
       target: 'es2022',
@@ -159,6 +183,8 @@ export default defineConfig(({ mode }) => {
       emptyOutDir: true,
       chunkSizeWarningLimit: 900,
       modulePreload: { polyfill: false }, // the polyfill uses fetch(); the app needs no network at all
+      // The cloud connector is a separate page; desktop (Tauri) builds don't include it.
+      rollupOptions: { input: mode === 'tauri' ? { main: here('./index.html') } : { main: here('./index.html'), cloud: here('./cloud.html') } },
     },
     server: { port: 5173, strictPort: true },
   };

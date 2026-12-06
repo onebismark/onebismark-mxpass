@@ -489,3 +489,14 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 .chip.add { border-style: dashed; color: var(--muted); }
 .export-opt { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg2); cursor: pointer; }
 .export-opt:hover { border-color: var(--accent); }
+
+/* ---------- optional cloud storage ---------- */
+.cloud-row { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; padding: .6rem .75rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel2); }
+.cloud-name { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; min-width: 0; }
+.cloud-name .pill { max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cloud-adv summary { cursor: pointer; font-family: var(--mono); font-size: .78rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); padding: .25rem 0; }
+.cloud-adv[open] { display: grid; gap: .6rem; }
+.cloud-adv code { word-break: break-all; }
+.cloud-files { max-height: 55vh; overflow: auto; }
+.cloud-file { width: 100%; }
+.cloud-file .cloud-meta { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }

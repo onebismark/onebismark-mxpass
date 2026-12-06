@@ -99,7 +99,7 @@ export function renderVault(app) {
     saveBtnEl.hidden = ro;
     roBadge.hidden = !ro;
     saveBtnEl.classList.toggle('dirty', S.dirty);
-    saveBtnEl.title = S.dirty ? `Save ${S.fileName} (Ctrl+S)` : 'All changes saved';
+    saveBtnEl.title = S.file.pendingUpload ? `Saved on this device; waiting to upload to the cloud. Click to retry (Ctrl+S)` : S.dirty ? `Save ${S.fileName} (Ctrl+S)` : 'All changes saved';
     titleEl.textContent = `${S.dirty ? '● ' : ''}${S.fileName}`;
     const anyDirty = S.files.some((f) => f.dirty);
     document.title = `${anyDirty ? '* ' : ''}${S.fileName} · MXPass`;
@@ -170,6 +170,7 @@ export function renderVault(app) {
     const menu = h('div', { class: 'menu' },
       f.readOnly || f.demo ? null : item('Save', () => actions.save(false, false, f), 'save'),
       item(f.readOnly ? 'Save a copy as…' : 'Save as…', () => actions.save(true, false, f), 'download'),
+      actions.cloudOn?.() ? item('Save to cloud…', () => actions.saveToCloud(f), 'cloud') : null,
       item('Download a copy', () => actions.downloadCopy(f), 'download'),
       h('hr'),
       item('Database settings…', dbSettingsModal, 'database'),
@@ -213,8 +214,8 @@ export function renderVault(app) {
   function renderFileTree(f, multi) {
     const head = h('div', { class: `file-head ${f === S.file ? 'current' : ''}` },
       h('span', { class: 'file-dot', ref: (el) => (el.style.background = f.color) }),
-      h('button', { class: 'file-name', title: `${f.name}${storage.isDevice(f.handle) ? ' (stored on this device)' : ''}`, onclick: () => (f.db ? selectGroup(f.db.getDefaultGroup()) : actions.unlockFile(f)) },
-        f.name, h('span', { class: 'dirty-dot', dataset: { fileDirty: f.id }, hidden: !f.dirty }, ' ●')),
+      h('button', { class: 'file-name', title: `${f.name}${storage.isDevice(f.handle) ? ' (stored on this device)' : storage.isCloud(f.handle) ? ` (${f.handle.path || f.name}${f.pendingUpload ? ', waiting to upload' : ''})` : ''}`, onclick: () => (f.db ? selectGroup(f.db.getDefaultGroup()) : actions.unlockFile(f)) },
+        storage.isCloud(f.handle) ? icon('cloud', 12) : null, f.name, h('span', { class: 'dirty-dot', dataset: { fileDirty: f.id }, hidden: !f.dirty }, ' ●')),
       f.db ? h('button', { class: 'icon-btn small', title: 'Vault menu', onclick: (e) => fileMenu(e.currentTarget, f) }, icon('menu', 15))
         : h('button', { class: 'btn small', onclick: () => actions.unlockFile(f) }, icon('lock', 13), 'Unlock'));
     if (!f.db) return h('div', { class: 'file-block locked' }, head);
@@ -917,12 +918,14 @@ function menuButton() {
     const item = (label, fn, ic, hint) => h('button', { class: 'menu-item', onclick: () => { menu.remove(); fn(); } }, ic ? icon(ic, 15) : null, label, hint ? h('span', { class: 'kbd' }, hint) : null);
     const menu = h('div', { class: 'menu' },
       item('Open another file…', () => actions.openAnother(), 'open', 'Ctrl+O'),
+      actions.cloudOn?.() ? item('Open from cloud…', () => actions.openCloud(), 'cloud') : null,
       item('New database…', () => actions.newDatabase(), 'plus'),
       item('Your vaults', () => actions.showOpenScreen(), 'database'),
       h('hr'),
       f && !f.readOnly ? item(`Save ${f.name}`, () => actions.save(), 'save', 'Ctrl+S') : null,
       S.files.length > 1 ? item('Save all', () => actions.saveAll(), 'save', 'Ctrl+Shift+S') : null,
       item(f?.readOnly ? 'Save a copy as…' : 'Save as…', () => actions.save(true), 'download'),
+      f && actions.cloudOn?.() ? item('Save to cloud…', () => actions.saveToCloud(f), 'cloud') : null,
       item('Database settings…', dbSettingsModal, 'database'),
       f && !f.readOnly ? item('Import CSV / KeePass XML…', () => importIntoFlow(f), 'upload') : null,
       item('Export…', () => exportModal(f), 'upload'),
