@@ -14,7 +14,7 @@ import { auditVault } from '../core/health.js';
 import { parseOtp, toOtpUri, randomSecret } from '../core/otp.js';
 import { STANDARD_ICONS, GLYPHS } from '../core/icons.js';
 import { allTemplates, templatesGroup, ensureTemplatesGroup } from '../core/templates.js';
-import { isKdb, convertKdb } from '../core/kdb-detect.js';
+import { isKdb, convertKdb, sniffFile } from '../core/kdb-detect.js';
 import * as storage from '../platform/storage.js';
 import * as recent from '../platform/recent.js';
 import * as offline from '../platform/offline.js';
@@ -607,6 +607,7 @@ export async function mergeFlow() {
   let file;
   try { file = await storage.openDatabaseFile(); } catch (e) { return toast(e.message, 'error'); }
   if (!file) return;
+  if (!['kdbx', 'kdb'].includes(sniffFile(file.name, file.data))) return toast(`${file.name} isn't a KeePass database`, 'error');
   let pwEl, keyFile = null;
   const err = h('p', { class: 'error-text' });
   const keyLabel = h('span', { class: 'muted small' }, 'No key file');
@@ -718,6 +719,11 @@ export async function importIntoFlow(f = S.file) {
   if (!f?.db || f.readOnly) return;
   const file = await storage.openAnyFile('.csv,.xml');
   if (!file) return;
+  // Phones may drop the extension: recognise the export by its contents.
+  const kind = sniffFile(file.name, file.data);
+  if (kind === 'xml' && !/\.xml$/i.test(file.name)) file.name += '.xml';
+  if (kind === 'csv' && !/\.csv$/i.test(file.name)) file.name += '.csv';
+  if (kind === 'kdbx' || kind === 'kdb') return toast('That\'s a KeePass database. Use "Merge another database…" to combine it with this one', 'warn');
   const io = await import('../core/io.js');
   let pv;
   try { pv = io.previewImport(file.name, file.data); } catch (e) { return toast(e.message, 'error'); }
