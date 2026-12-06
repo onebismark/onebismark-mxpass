@@ -145,12 +145,15 @@ jobs:
           "$BT/zipalign" -f -p 4 "$APK" aligned.apk
           "$BT/apksigner" sign --ks release.jks --ks-pass "pass:$KS_PASS" --ks-key-alias "$ALIAS" --out "MXPass-Android-${{ github.sha }}.apk" aligned.apk
           "$BT/apksigner" verify --print-certs "MXPass-Android-${{ github.sha }}.apk" | head -3
-          # The APK must declare the autofill service and the fill picker, and ship the app.
-          MAN=$("$BT/aapt2" dump xmltree --file AndroidManifest.xml "MXPass-Android-${{ github.sha }}.apk")
-          echo "$MAN" | grep -q 'digital.markmix.mxandroid.MxAutofillService'
-          echo "$MAN" | grep -q 'android.permission.BIND_AUTOFILL_SERVICE'
-          echo "$MAN" | grep -q 'digital.markmix.mxandroid.AutofillPickActivity'
-          unzip -l "MXPass-Android-${{ github.sha }}.apk" | grep -q 'assets/index.html'
+          # The APK must declare the autofill service and the fill picker, and ship the app
+          # (Tauri compiles the web app into the native library).
+          OUT="MXPass-Android-${{ github.sha }}.apk"
+          MAN=$("$BT/aapt2" dump xmltree --file AndroidManifest.xml "$OUT")
+          need() { echo "$2" | grep -q "$1" || { echo "::error::APK check failed: $1 missing"; exit 1; }; }
+          need 'digital.markmix.mxandroid.MxAutofillService' "$MAN"
+          need 'android.permission.BIND_AUTOFILL_SERVICE' "$MAN"
+          need 'digital.markmix.mxandroid.AutofillPickActivity' "$MAN"
+          need 'lib/arm64-v8a/.*\.so' "$(unzip -l "$OUT")"
           echo "APK checks passed: autofill service, fill picker and app files present"
           rm -f release.jks
       - uses: actions/upload-artifact@v4
