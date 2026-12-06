@@ -3,7 +3,7 @@ import { h, clear, icon } from './dom.js';
 import { strength } from '../core/health.js';
 import { glyphFor } from '../core/icons.js';
 
-export const VERSION = '1.3.1';
+export const VERSION = '1.4.0';
 
 // ---------- settings (non-secret, stored locally) ----------
 export const DEFAULT_SETTINGS = {
