@@ -16,8 +16,10 @@ import * as recent from './platform/recent.js';
 import * as offline from './platform/offline.js';
 import * as session from './platform/session.js';
 import * as device from './platform/devicestore.js';
+import * as cloud from './platform/cloud.js';
 
 const app = document.getElementById('app');
+cloud.lockdownIfDisabled(); // cloud storage off → no frames, so nothing on this page can reach the network
 applyTheme();
 applyFontSize();
 const SITE = typeof __MX_SITE__ !== 'undefined' && __MX_SITE__;
@@ -74,10 +76,11 @@ async function renderWelcome() {
       h('div', { class: 'welcome-card' },
         logo(72),
         h('h1', null, 'MX', h('em', null, 'Pass')),
-        h('p', { class: 'tagline' }, 'Private, offline password manager. Your vaults never leave your device.'),
+        h('p', { class: 'tagline' }, cloud.enabled() ? 'Private, offline-first password manager. Vaults stay encrypted on your device or in your own cloud.' : 'Private, offline password manager. Your vaults never leave your device.'),
         h('div', { class: 'welcome-actions' },
           haveOpen ? h('button', { class: 'btn primary big', onclick: () => renderVault(app) }, icon('back'), `Back to ${S.files.length > 1 ? 'your vaults' : S.files[0].name}`) : null,
           h('button', { class: `btn ${haveOpen ? '' : 'primary '}big`, onclick: openFlow }, icon('open'), 'Open file'),
+          cloud.enabled() ? h('button', { class: 'btn big', onclick: openCloudFlow }, icon('cloud'), 'Open from cloud') : null,
           h('div', { class: 'row gap two' },
             h('button', { class: 'btn big', onclick: () => createFlow() }, icon('plus'), 'New'),
             h('button', { class: 'btn big', title: 'Explore MXPass with a sample vault (password: demo)', onclick: openDemo }, icon('play'), 'Demo'))),
@@ -86,7 +89,9 @@ async function renderWelcome() {
         h('ul', { class: 'facts' },
           h('li', null, icon('shield', 16), 'KeePass .kdbx and .kdb files, plus KeePass XML and CSV import. Works with KeePass, KeePassXC and KeePassDX'),
           h('li', null, icon('database', 16), 'Keep vaults on this device: encrypted in your browser, never on a server'),
-          h('li', null, icon('lock', 16), 'No accounts, no cloud, no tracking. The app is blocked from the network'))),
+          cloud.enabled()
+            ? h('li', null, icon('cloud', 16), 'Cloud storage is on: only the encrypted vault file goes to the accounts you connect. No tracking')
+            : h('li', null, icon('lock', 16), 'No accounts, no tracking. The app is blocked from the network (cloud storage is optional and off)'))),
       footer()));
   renderNetPills();
   renderVaultList(listBox);
@@ -107,6 +112,14 @@ async function renderVaultList(box) {
     if (cache) usedCache.add(cid);
     rows.push({ kind: 'recent', name: r.name, sub: r.path || 'File on this computer', item: r, cache });
   }
+  if (cloud.enabled()) {
+    for (const r of cloud.recentList()) {
+      const cid = device.cacheIdFor(cloud.keyFor(r));
+      const cache = cacheById.get(cid);
+      if (cache) usedCache.add(cid);
+      rows.push({ kind: 'cloud', name: r.name, sub: `${cloud.providerName(r.cloud)} · ${(r.path || r.name).replace(/^\/+/, '')}`, item: r, cache });
+    }
+  }
   for (const d of devs) {
     if (d.id.startsWith('dev:')) rows.push({ kind: 'device', name: d.name, sub: `On this device · ${humanSize(d.size)} · ${fmtDate(d.modified)}`, item: d });
     else if (!usedCache.has(d.id)) rows.push({ kind: 'copy', name: d.name, sub: `Offline copy · ${fmtDate(d.modified)}`, item: d });
@@ -114,7 +127,7 @@ async function renderVaultList(box) {
   if (!rows.length) return;
   put(box, h('div', { class: 'recent-head' }, 'Your vaults'), rows.map((row) => h('div', { class: 'recent-item' },
     h('button', { class: 'recent-open', title: row.sub, onclick: () => openRow(row) },
-      icon(row.kind === 'recent' ? 'folder' : 'database', 16),
+      icon(row.kind === 'recent' ? 'folder' : row.kind === 'cloud' ? 'cloud' : 'database', 16),
       h('span', { class: 'gname' }, row.name),
       row.cache ? h('span', { class: 'pill tiny', title: 'An encrypted copy is kept on this device for offline use' }, 'offline') : null,
       h('span', { class: 'muted small path' }, row.sub)),
@@ -132,6 +145,16 @@ async function openRow(row) {
         return openDevice(row.cache.id);
       }
       return;
+    }
+    if (row.kind === 'cloud') {
+      let f = null;
+      try { f = await cloud.read(row.item); } catch (e) {
+        if (!row.cache) throw e;
+        toast(`Couldn't reach ${cloud.providerName(row.item.cloud)}${e.code === 'offline' ? '' : ` (${e.message})`}. Opening the offline copy; changes will upload when it's back`, 'warn');
+        const c = await device.getFile(row.cache.id);
+        return renderUnlock({ name: c.name, data: c.data, handle: row.item, mtime: c.remoteMtime ?? -1 });
+      }
+      return renderUnlock(f);
     }
     return openDevice(row.item.id);
   } catch (e) {
@@ -154,6 +177,7 @@ function rowMenu(btn, row) {
     item('Open', () => openRow(row)),
     devRec ? item('Download a copy', async () => { const r = await device.getFile(devRec.id); if (r) storage.downloadFile(r.name, r.data); }) : null,
     row.kind === 'recent' ? item('Remove from list', async () => { await recent.remove(row.item); renderWelcome(); }) : null,
+    row.kind === 'cloud' ? item('Remove from list', async () => { cloud.recentRemove(row.item); renderWelcome(); }) : null,
     devRec ? item(row.kind === 'device' ? 'Delete from this device…' : 'Delete offline copy', async () => {
       const msg = row.kind === 'device'
         ? `"${row.name}" will be permanently deleted from this device. Download a copy first if you might need it.`
@@ -167,6 +191,12 @@ function rowMenu(btn, row) {
   menu.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
   overlayRoot().appendChild(menu);
   setTimeout(() => document.addEventListener('click', () => menu.remove(), { once: true }));
+}
+
+async function openCloudFlow() {
+  const { openFromCloudModal } = await import('./ui/cloudui.js');
+  const f = await openFromCloudModal();
+  if (f) renderUnlock(f);
 }
 
 async function openFlow() {
@@ -268,7 +298,7 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
       h('form', { class: 'welcome-card unlock', onsubmit: submit },
         logo(56),
         h('h1', { class: 'small-h' }, fromLock ? 'Vault ' : 'Unlock ', h('em', null, fromLock ? 'locked' : 'database')),
-        h('p', { class: 'file-pill' }, icon(storage.isDevice(handle) ? 'database' : 'folder', 15), name),
+        h('p', { class: 'file-pill' }, icon(storage.isDevice(handle) ? 'database' : storage.isCloud(handle) ? 'cloud' : 'folder', 15), name, storage.isCloud(handle) ? h('span', { class: 'muted small' }, ` · ${cloud.providerName(handle.cloud)}`) : null),
         legacy ? h('p', { class: 'note' }, 'This is a KeePass 1.x (.kdb) file. MXPass opens it and saves it as a new KDBX 4 file. Your original file isn\'t changed.') : null,
         h('label', { class: 'field' }, h('span', null, 'Master password'),
           passwordInput({ ref: (el) => (pwEl = el), autofocus: true, placeholder: 'Enter master password' })),
@@ -339,16 +369,24 @@ function createFlow({ name: initialName = 'My Vault', importFile = null } = {}) 
       toast('Encrypting vault…');
       const blob = await saveDatabase(db);
       const fname = `${name.replace(/[^\w\- ]/g, '') || 'vault'}.kdbx`;
-      const handle = await storage.saveAs(fname, blob, 'kdbx', { target });
+      let handle, mtime = null;
+      if (target.startsWith('cloud:')) {
+        const [, provider, ...acctParts] = target.split(':');
+        toast(`Uploading to ${cloud.providerName(provider)}…`);
+        ({ handle, mtime } = await cloud.create(provider, acctParts.join(':'), fname, blob));
+      } else {
+        handle = await storage.saveAs(fname, blob, 'kdbx', { target });
+        mtime = handle ? await storage.currentMtime(handle) : null;
+      }
       const rec = newFileRec({
         db, name: storage.handleName(handle, fname), handle: handle && !handle.download ? handle : null, dirty: !handle,
-        mtime: handle ? await storage.currentMtime(handle) : null,
+        mtime,
       });
       rec.key = storage.handleKey(rec.handle, rec.name);
       addFile(rec);
       afterOpen(rec, blob);
       if (imported) toast(`Imported ${imported} entries`, 'ok');
-      else toast(handle ? (storage.isDevice(handle) ? 'Vault created and saved on this device' : 'Vault created and saved') : 'Vault created. Remember to save it', handle ? 'ok' : 'warn');
+      else toast(handle ? (storage.isDevice(handle) ? 'Vault created and saved on this device' : storage.isCloud(handle) ? `Vault created and saved to ${cloud.providerName(handle.cloud)}` : 'Vault created and saved') : 'Vault created. Remember to save it', handle ? 'ok' : 'warn');
     } catch (ex) {
       err.textContent = ex.message || String(ex);
     }
@@ -371,7 +409,10 @@ function createFlow({ name: initialName = 'My Vault', importFile = null } = {}) 
     h('div', { class: 'row gap' },
       h('button', { type: 'button', class: 'btn small', onclick: async () => { await ensureWords(); fillGenerated(generatePassphrase({ words: 6, case: 'title', addNumber: true })); } }, icon('dice', 15), 'Suggest a passphrase')),
     h('label', { class: 'field' }, h('span', null, 'Save to'),
-      h('select', { onchange: (e) => (target = e.target.value) },
+      h('select', { onchange: (e) => (target = e.target.value), ref: (el) => {
+        // Connected cloud accounts are added as extra choices (only when cloud storage is on).
+        if (cloud.enabled()) cloud.status().then((all) => { for (const a of all) if (!a.needsPassword) el.append(h('option', { value: `cloud:${a.provider}:${a.acct}` }, `${cloud.providerName(a.provider)} · ${a.label}`)); }, () => {});
+      } },
         canPickFile ? h('option', { value: 'file', selected: target === 'file' }, 'A file I choose (.kdbx)') : null,
         device.supported ? h('option', { value: 'device', selected: target === 'device' }, 'This device (encrypted in browser storage)') : null)),
     h('label', { class: 'field' }, h('span', null, 'Key file (optional second factor)'),
@@ -421,9 +462,11 @@ function warmWords() {
 /** After a file is opened or created: recent list, offline copy, other-tab check. */
 async function afterOpen(rec, originalBytes) {
   warmWords();
-  if (rec.handle && !storage.isDevice(rec.handle) && S.settings.rememberRecent) recent.add(rec.handle, rec.name);
-  if (S.settings.cacheOpened && device.supported && rec.handle && !storage.isDevice(rec.handle) && originalBytes) {
-    device.putFile({ id: device.cacheIdFor(rec.key), name: rec.name, data: originalBytes, origin: 'cache' }).catch(() => {});
+  if (rec.handle && !storage.isDevice(rec.handle) && S.settings.rememberRecent) {
+    if (storage.isCloud(rec.handle)) cloud.recentAdd(rec.handle); else recent.add(rec.handle, rec.name);
+  }
+  if (S.settings.cacheOpened && device.supported && rec.handle && !storage.isDevice(rec.handle) && originalBytes && rec.mtime !== -1) {
+    device.putFile({ id: device.cacheIdFor(rec.key), name: rec.name, data: originalBytes, origin: 'cache', remoteMtime: rec.mtime ?? null }).catch(() => {});
   }
   if (storage.isDevice(rec.handle) && originalBytes && !(await device.getFile(rec.handle.device).catch(() => null))) {
     await device.putFile({ id: rec.handle.device, name: rec.name, data: originalBytes, origin: rec.handle.device.startsWith('cache:') ? 'cache' : 'device' }).catch(() => {});
@@ -546,7 +589,7 @@ function markDirty(f = S.file) {
   scheduleSnapshot();
   if (canAutoSave(f)) {
     clearTimeout(autoSaveTimers.get(f));
-    autoSaveTimers.set(f, setTimeout(() => { if (f.db && f.dirty) save(false, true, f); }, 400));
+    autoSaveTimers.set(f, setTimeout(() => { if (f.db && f.dirty) save(false, true, f); }, storage.isCloud(f.handle) ? 2500 : 400));
   }
 }
 
@@ -564,7 +607,18 @@ function askConflict(f) {
   });
 }
 
+/** Saves of one vault never overlap: a save requested while another is running waits for it, then runs once. */
 async function save(as = false, quiet = false, f = S.file) {
+  if (!f) return false;
+  if (as) return saveNow(true, quiet, f);
+  if (f.saving) {
+    f.saveQueued = f.saveQueued || f.saving.then(() => { f.saveQueued = null; return f.dirty || f.pendingUpload ? save(false, quiet, f) : true; });
+    return f.saveQueued;
+  }
+  f.saving = saveNow(false, quiet, f).finally(() => { f.saving = null; });
+  return f.saving;
+}
+async function saveNow(as, quiet, f) {
   if (!f?.db) return false;
   if (f.readOnly && !as) { toast('Opened read-only. Use "Save a copy as…" instead', 'warn'); return false; }
   try {
@@ -587,16 +641,38 @@ async function save(as = false, quiet = false, f = S.file) {
     const blob = await saveDatabase(f.db);
     let handle;
     if (as || !f.handle) handle = await storage.saveAs(f.name || 'vault.kdbx', blob, 'kdbx');
-    else handle = await storage.saveToHandle(f.handle, f.name, blob);
+    else if (storage.isCloud(f.handle)) {
+      try {
+        const r = await cloud.write(f.handle, blob);
+        handle = r.handle;
+        f.pendingUpload = false;
+        if (S.settings.cacheOpened && device.supported) device.putFile({ id: device.cacheIdFor(f.key), name: f.name, data: blob, origin: 'cache', remoteMtime: r.mtime }).catch(() => {});
+        f.mtime = r.mtime;
+      } catch (e) {
+        // Couldn't reach the cloud: keep the changes safe on this device and upload later.
+        if (device.supported) await device.putFile({ id: device.cacheIdFor(f.key), name: f.name, data: blob, origin: 'cache', remoteMtime: f.mtime ?? null }).catch(() => {});
+        f.pendingUpload = true;
+        actions.updateHeader?.();
+        if (e.code === 'auth') cloudReconnectToast(f, e.message);
+        else if (!quiet || !cloudOfflineWarned) toast(e.code === 'offline' ? `Saved on this device. Couldn't reach ${cloud.providerName(f.handle.cloud)}, so it will upload when you're back online` : `Saved on this device. ${e.message}`, 'warn');
+        cloudOfflineWarned = true;
+        return false;
+      }
+    } else handle = await storage.saveToHandle(f.handle, f.name, blob);
     if (!handle) return false;
+    cloudOfflineWarned = false;
     if (f.readOnly) { toast('Copy saved', 'ok'); return true; }
     if (!handle.download) {
       f.handle = handle;
       f.name = storage.handleName(handle, f.name);
       f.key = storage.handleKey(handle, f.name);
-      f.mtime = await storage.currentMtime(handle);
-      if (!storage.isDevice(handle) && S.settings.rememberRecent) recent.add(handle, f.name);
-      if (!storage.isDevice(handle) && S.settings.cacheOpened && device.supported) device.putFile({ id: device.cacheIdFor(f.key), name: f.name, data: blob, origin: 'cache' }).catch(() => {});
+      if (storage.isCloud(handle)) {
+        if (S.settings.rememberRecent) cloud.recentAdd(handle);
+      } else {
+        f.mtime = await storage.currentMtime(handle);
+        if (!storage.isDevice(handle) && S.settings.rememberRecent) recent.add(handle, f.name);
+        if (!storage.isDevice(handle) && S.settings.cacheOpened && device.supported) device.putFile({ id: device.cacheIdFor(f.key), name: f.name, data: blob, origin: 'cache' }).catch(() => {});
+      }
       f.demo = false;
     }
     if (device.supported && S.settings.backupsKeep > 0) device.addBackup(f.db.getDefaultGroup().uuid.id, f.name, blob, { keep: S.settings.backupsKeep }).catch(() => {});
@@ -605,13 +681,52 @@ async function save(as = false, quiet = false, f = S.file) {
     actions.updateHeader?.();
     scheduleSnapshot();
     announce('saved', f.key);
-    if (!quiet) toast(handle.download ? 'Downloaded encrypted copy' : storage.isDevice(handle) ? 'Saved on this device' : 'Saved', 'ok');
+    if (!quiet) toast(handle.download ? 'Downloaded encrypted copy' : storage.isDevice(handle) ? 'Saved on this device' : storage.isCloud(handle) ? `Saved to ${cloud.providerName(handle.cloud)}` : 'Saved', 'ok');
     return true;
   } catch (e) {
     toast(`Save failed: ${e.message}`, 'error');
     return false;
   }
 }
+let cloudOfflineWarned = false;
+/** Cloud sign-in expired: offer a one-click reconnect (needs a click to open the sign-in window). */
+function cloudReconnectToast(f, message) {
+  document.querySelector('.cloud-reconnect')?.remove();
+  const bar = h('div', { class: 'toast warn cloud-reconnect' }, `${message} `,
+    h('button', { class: 'btn small', onclick: async () => {
+      bar.remove();
+      const { connectFlow } = await import('./ui/cloudui.js');
+      connectFlow(f.handle.cloud).then(() => save(false, false, f), () => {});
+    } }, 'Reconnect'));
+  overlayRoot().appendChild(bar);
+  setTimeout(() => bar.remove(), 20000);
+}
+/** Save a copy of a vault into a connected cloud account and keep working on that copy. */
+async function saveToCloud(f = S.file) {
+  if (!f?.db) return;
+  const { chooseCloudAccount } = await import('./ui/cloudui.js');
+  const a = await chooseCloudAccount();
+  if (!a) return;
+  try {
+    const blob = await saveDatabase(f.db);
+    toast(`Uploading to ${cloud.providerName(a.provider)}…`);
+    const { handle, mtime } = await cloud.create(a.provider, a.acct, f.name.endsWith('.kdbx') ? f.name : `${f.name}.kdbx`, blob);
+    Object.assign(f, { handle, name: handle.name, key: storage.handleKey(handle, handle.name), mtime, dirty: false, readOnly: false, demo: false, convertedFrom: null });
+    if (S.settings.rememberRecent) cloud.recentAdd(handle);
+    if (S.settings.cacheOpened && device.supported) device.putFile({ id: device.cacheIdFor(f.key), name: f.name, data: blob, origin: 'cache', remoteMtime: mtime }).catch(() => {});
+    actions.updateHeader?.();
+    actions.rerender?.();
+    scheduleSnapshot();
+    toast(`Saved to ${cloud.providerName(a.provider)}: ${handle.path || handle.name}`, 'ok');
+  } catch (e) {
+    toast(`Upload failed: ${e.message}`, 'error');
+  }
+}
+// Back online: upload cloud vaults that were saved only on this device meanwhile.
+window.addEventListener('online', () => {
+  for (const f of unlockedFiles()) if (storage.isCloud(f.handle) && (f.pendingUpload || f.dirty) && !f.readOnly) save(false, true, f);
+});
+
 async function saveAll() {
   for (const f of unlockedFiles()) if (f.dirty && !f.readOnly) await save(false, true, f);
   toast('All vaults saved', 'ok');
@@ -648,7 +763,7 @@ function unlockFile(f) {
 }
 
 Object.assign(actions, {
-  save, saveAll, lock, closeVault, closeFile, markDirty, canAutoSave, downloadCopy, unlockFile,
+  save, saveAll, lock, closeVault, closeFile, markDirty, canAutoSave, downloadCopy, unlockFile, saveToCloud, openCloud: openCloudFlow, cloudOn: () => cloud.enabled(),
   openAnother: openFlow, newDatabase: () => createFlow(), openDemo, showOpenScreen: renderWelcome,
 });
 

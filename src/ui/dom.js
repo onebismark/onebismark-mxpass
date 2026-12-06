@@ -38,6 +38,7 @@ const PATHS = {
   unlock: 'M7 11V8a5 5 0 0 1 9.6-2M5 11h14v10H5z',
   plus: 'M12 5v14M5 12h14',
   folder: 'M3 7h6l2 2h10v10H3z',
+  cloud: 'M7 18h10a4 4 0 0 0 .6-8A6 6 0 0 0 6.1 9.2 4.5 4.5 0 0 0 7 18z',
   trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
   copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
   eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',

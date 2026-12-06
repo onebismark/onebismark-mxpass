@@ -1,5 +1,6 @@
 // File access adapter. Handles can be: a browser file handle, a desktop path (string),
-// { device: id, name } for vaults kept in this device's browser storage, or a download marker.
+// { device: id, name } for vaults kept in this device's browser storage, { cloud, acct, id, name }
+// for files in the user's own cloud storage (optional, off by default; see platform/cloud.js), or a download marker.
 // Three backends, picked at runtime:
 //  1. Electron desktop: window.mxpassNative (minimal IPC bridge, atomic writes on disk)
 //  2. File System Access API (Chrome/Edge/WebView2/Tauri): save back to the same file
@@ -7,6 +8,7 @@
 // Database bytes are always encrypted here; plaintext never reaches disk.
 
 import * as device from './devicestore.js';
+import * as cloud from './cloud.js';
 
 const native = typeof window !== 'undefined' ? window.mxpassNative : undefined;
 const hasFsa = typeof window !== 'undefined' && 'showOpenFilePicker' in window;
@@ -73,6 +75,7 @@ export async function openKeyFile() {
 
 /** Save to an existing handle. Returns the (possibly new) handle. */
 export async function saveToHandle(handle, name, data) {
+  if (cloud.isCloud(handle)) return (await cloud.write(handle, data)).handle;
   if (isDevice(handle)) {
     await device.putFile({ id: handle.device, name: handle.name || name, data, origin: handle.device.startsWith('cache:') ? 'cache' : 'device' });
     return handle;
@@ -124,6 +127,8 @@ export async function saveAs(suggestedName, data, kind = 'kdbx', { target } = {}
   return { download: true, name: suggestedName };
 }
 
+export const isCloud = cloud.isCloud;
+
 export function isDevice(handle) {
   return !!(handle && typeof handle === 'object' && handle.device);
 }
@@ -132,6 +137,7 @@ export function isDevice(handle) {
 export async function currentMtime(handle) {
   try {
     if (isDevice(handle)) return (await device.getFile(handle.device))?.modified ?? null;
+    if (cloud.isCloud(handle)) return await cloud.mtime(handle);
     if (native && typeof handle === 'string') return await native.stat(handle);
     if (handle?.getFile) return (await handle.getFile()).lastModified;
   } catch { /* unavailable */ }
@@ -141,6 +147,7 @@ export async function currentMtime(handle) {
 /** Read the stored bytes again (used to merge changes made elsewhere). */
 export async function readHandle(handle) {
   if (isDevice(handle)) return (await device.getFile(handle.device))?.data ?? null;
+  if (cloud.isCloud(handle)) return (await cloud.read(handle)).data;
   if (native && typeof handle === 'string') return native.read(handle);
   if (handle?.getFile) return (await handle.getFile()).arrayBuffer();
   return null;
@@ -149,6 +156,7 @@ export async function readHandle(handle) {
 /** A stable key for a file location (offline copies, remembered key files, other-tab detection). */
 export function handleKey(handle, name) {
   if (isDevice(handle)) return handle.device.replace(/^cache:/, '');
+  if (cloud.isCloud(handle)) return cloud.keyFor(handle);
   if (typeof handle === 'string') return `path:${handle}`;
   return `name:${name || handle?.name || ''}`;
 }

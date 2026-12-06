@@ -3,7 +3,7 @@ import { h, clear, icon } from './dom.js';
 import { strength } from '../core/health.js';
 import { glyphFor } from '../core/icons.js';
 
-export const VERSION = '1.2.0';
+export const VERSION = '1.3.0';
 
 // ---------- settings (non-secret, stored locally) ----------
 export const DEFAULT_SETTINGS = {
@@ -13,6 +13,7 @@ export const DEFAULT_SETTINGS = {
   cacheOpened: true, // keep an encrypted offline copy of opened files on this device (KeeWeb-style)
   backupsKeep: 10, // local encrypted backups per database (0 = off)
   rememberKeyFiles: false,
+  cloud: false, // optional cloud storage (Dropbox, Google Drive, OneDrive, WebDAV); off = no network at all
   maskPasswords: true, showUsernames: true, markdownNotes: true, tableView: false, showSubgroups: false, fontSize: 'normal',
   sort: 'title', sortDesc: false,
   search: { title: true, username: true, url: true, notes: true, custom: true, tags: true, password: false, history: false, caseSensitive: false, regex: false, currentGroup: false, includeBin: false },
