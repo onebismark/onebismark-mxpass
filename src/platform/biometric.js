@@ -40,13 +40,9 @@ export function available() {
   if (isAndroidApp) return (avail = androidBio.available().then((v) => (availNow = !!v)));
   avail = (async () => {
     if (!window.isSecureContext || !window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable) return false;
-    try {
-      if (!(await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable())) return false;
-      // Browsers that report their abilities: skip devices that can't do PRF (e.g. iOS before 18).
-      const caps = await PublicKeyCredential.getClientCapabilities?.().catch(() => null);
-      if (caps && caps['extension:prf'] === false) return false;
-      return true;
-    } catch { return false; }
+    // Whether PRF actually works is decided when turning it on (the real test is an assertion),
+    // not from getClientCapabilities, which some devices (iOS included) report inaccurately.
+    try { return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); } catch { return false; }
   })().then((v) => (availNow = v));
   return avail;
 }
@@ -132,10 +128,14 @@ export function enable(key, name, secrets) {
   } catch (e) { return Promise.reject(friendly(e)); }
   return call.then(async (cred) => {
     const ext = cred.getClientExtensionResults()?.prf;
-    if (!ext || ext.enabled === false) throw new Error(NO_PRF);
     const credId = new Uint8Array(cred.rawId);
-    if (ext.results?.first) { await seal(key, name, credId, salt, ext.results.first, secrets); return null; }
-    // The passkey exists but the device only hands out the key on sign-in: one more check, from a fresh tap.
+    // Chrome/Edge/Windows Hello hand back the PRF key right here.
+    if (ext?.results?.first) { await seal(key, name, credId, salt, ext.results.first, secrets); return null; }
+    // Only an explicit "no" rules PRF out. iOS/Safari usually reports nothing about PRF at creation
+    // even when it fully supports it, and only produces the key on the next assertion — so the real
+    // test is a get(). On Safari that get() must start from a fresh tap, which is why the dialog then
+    // asks the user to Confirm. prf() throws the "not supported" message if the key never comes.
+    if (ext?.enabled === false) throw new Error(NO_PRF);
     return { confirm: () => prf(credId, salt).then((out) => seal(key, name, credId, salt, out, secrets)).then(() => null) };
   }, (e) => { throw friendly(e); });
 }
