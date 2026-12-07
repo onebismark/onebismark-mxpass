@@ -27,25 +27,40 @@ async function tx(mode, fn) {
   });
 }
 
+// Browsers (Safari above all, on iPhone, iPad and Mac) only allow a fingerprint/face prompt straight
+// after a tap, and an await before navigator.credentials.* can use that tap up. So every prompt
+// below starts synchronously from the click: records are read ahead of time, and nothing is
+// awaited before the browser call.
+
 let avail = null;
-/** True when this device has a built-in fingerprint/face/PIN authenticator. */
+let availNow = false; // the last answer, for synchronous checks inside a tap
+/** True when this device has a built-in fingerprint/face/PIN authenticator that can do PRF. */
 export function available() {
   if (avail) return avail;
-  if (isAndroidApp) return (avail = androidBio.available());
+  if (isAndroidApp) return (avail = androidBio.available().then((v) => (availNow = !!v)));
   avail = (async () => {
     if (!window.isSecureContext || !window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable) return false;
-    try { return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); } catch { return false; }
-  })();
+    try {
+      if (!(await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable())) return false;
+      // Browsers that report their abilities: skip devices that can't do PRF (e.g. iOS before 18).
+      const caps = await PublicKeyCredential.getClientCapabilities?.().catch(() => null);
+      if (caps && caps['extension:prf'] === false) return false;
+      return true;
+    } catch { return false; }
+  })().then((v) => (availNow = v));
   return avail;
 }
 
+const recs = new Map(); // vault key → stored record, read ahead so a tap can prompt at once
 export async function has(key) {
   if (!key || !(await available())) return false;
   if (isAndroidApp) return androidBio.has(key);
-  return !!(await tx('readonly', (s) => s.get(key)).catch(() => null));
+  const rec = await tx('readonly', (s) => s.get(key)).catch(() => null);
+  if (rec) recs.set(key, rec); else recs.delete(key);
+  return !!rec;
 }
-export const remove = (key) => (isAndroidApp ? androidBio.remove(key) : tx('readwrite', (s) => s.delete(key)));
-export const removeAll = () => (isAndroidApp ? androidBio.removeAll() : tx('readwrite', (s) => s.clear()));
+export const remove = (key) => { recs.delete(key); return isAndroidApp ? androidBio.remove(key) : tx('readwrite', (s) => s.delete(key)); };
+export const removeAll = () => { recs.clear(); return isAndroidApp ? androidBio.removeAll() : tx('readwrite', (s) => s.clear()); };
 
 async function aesKey(prfOutput) {
   const base = await crypto.subtle.importKey('raw', prfOutput, 'HKDF', false, ['deriveKey']);
@@ -53,74 +68,96 @@ async function aesKey(prfOutput) {
 }
 
 const rpName = 'MXPass';
+const NO_PRF = 'This browser or device can\'t do the encryption MXPass needs for fingerprint/face unlock (WebAuthn PRF). On iPhone and iPad it needs iOS 18 or newer with passkeys saved in iCloud Keychain (Passwords); on Android, an up-to-date Chrome with Google Password Manager.';
 function friendly(err) {
   if (err?.name === 'NotAllowedError') return Object.assign(new Error('Cancelled, or the fingerprint/face check didn\'t succeed.'), { code: 'cancelled' });
   if (err?.name === 'InvalidStateError') return new Error('This device already has a passkey for this vault. Try again.');
+  if (err?.name === 'SecurityError') return new Error('Fingerprint/face unlock needs MXPass to be opened over https.');
+  if (err?.name === 'NotSupportedError') return new Error(NO_PRF);
   return err instanceof Error ? err : new Error(String(err));
 }
 
-/** Evaluate the PRF for a credential. Prompts for fingerprint/face. */
-async function prf(credId, salt) {
-  let a;
+/** Evaluate the PRF for a credential. Prompts for fingerprint/face. Call straight from a tap. */
+function prf(credId, salt) {
+  let call;
   try {
-    a = await navigator.credentials.get({ publicKey: {
+    call = navigator.credentials.get({ publicKey: {
       challenge: crypto.getRandomValues(new Uint8Array(32)),
       allowCredentials: [{ type: 'public-key', id: credId }],
       userVerification: 'required',
       timeout: 120000,
       extensions: { prf: { eval: { first: salt } } },
     } });
-  } catch (e) { throw friendly(e); }
-  const out = a.getClientExtensionResults()?.prf?.results?.first;
-  if (!out) throw new Error('This device\'s fingerprint/face unlock doesn\'t support the encryption MXPass needs (WebAuthn PRF). Try an up-to-date Chrome, Edge or Safari.');
-  return out;
+  } catch (e) { return Promise.reject(friendly(e)); }
+  return call.then((a) => {
+    const out = a.getClientExtensionResults()?.prf?.results?.first;
+    if (!out) throw new Error(NO_PRF);
+    return out;
+  }, (e) => { throw friendly(e); });
 }
 
-/**
- * Turn on fingerprint/face unlock for a vault.
- * @param key      the vault's file key
- * @param name     shown in the device's passkey list
- * @param secrets  { pw: Uint8Array|null, kf: Uint8Array|null } master key parts (hashes)
- */
-export async function enable(key, name, secrets) {
-  if (isAndroidApp) return androidBio.enable(key, secrets);
-  if (!(await available())) throw new Error('This device has no fingerprint, face or PIN unlock that browsers can use.');
-  const salt = crypto.getRandomValues(new Uint8Array(32));
-  let cred;
-  try {
-    cred = await navigator.credentials.create({ publicKey: {
-      rp: { name: rpName },
-      user: { id: crypto.getRandomValues(new Uint8Array(16)), name: `MXPass · ${name}`, displayName: `MXPass · ${name}` },
-      challenge: crypto.getRandomValues(new Uint8Array(32)),
-      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
-      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' },
-      timeout: 120000,
-      extensions: { prf: { eval: { first: salt } } },
-    } });
-  } catch (e) { throw friendly(e); }
-  const ext = cred.getClientExtensionResults()?.prf;
-  if (ext && ext.enabled === false) throw new Error('This device\'s fingerprint/face unlock doesn\'t support the encryption MXPass needs (WebAuthn PRF).');
-  const credId = new Uint8Array(cred.rawId);
-  // Some authenticators return the PRF result at creation; otherwise ask once more.
-  const out = ext?.results?.first || await prf(credId, salt);
+async function seal(key, name, credId, salt, out, secrets) {
   const k = await aesKey(out);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const payload = new TextEncoder().encode(JSON.stringify({ v: 1, pw: secrets.pw ? [...secrets.pw] : null, kf: secrets.kf ? [...secrets.kf] : null }));
   const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, payload);
   payload.fill(0);
-  await tx('readwrite', (s) => s.put({ key, name, credId, salt, iv, sealed, created: Date.now() }));
+  const rec = { key, name, credId, salt, iv, sealed, created: Date.now() };
+  await tx('readwrite', (s) => s.put(rec));
+  recs.set(key, rec);
 }
 
-/** Fingerprint/face check → the vault's master key parts { pw, kf } (Uint8Array|null). */
-export async function unlock(key) {
-  if (isAndroidApp) return androidBio.unlock(key);
-  const rec = await tx('readonly', (s) => s.get(key));
-  if (!rec) throw new Error('Fingerprint unlock isn\'t set up for this vault on this device.');
-  const out = await prf(rec.credId, rec.salt);
-  let plain;
-  try { plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: rec.iv }, await aesKey(out), rec.sealed); } catch {
-    throw new Error('The fingerprint/face key no longer matches. Unlock with your master password and turn fingerprint unlock on again.');
-  }
-  const j = JSON.parse(new TextDecoder().decode(plain));
-  return { pw: j.pw ? new Uint8Array(j.pw) : null, kf: j.kf ? new Uint8Array(j.kf) : null };
+/**
+ * Turn on fingerprint/face unlock for a vault. Call straight from a tap.
+ * Resolves with null when done, or with { confirm } when the device made the passkey but needs a
+ * second fingerprint/face check (Safari, some Android phones): call confirm() from the next tap.
+ * @param key      the vault's file key
+ * @param name     shown in the device's passkey list
+ * @param secrets  { pw: Uint8Array|null, kf: Uint8Array|null } master key parts (hashes)
+ */
+export function enable(key, name, secrets) {
+  if (isAndroidApp) return androidBio.enable(key, secrets).then(() => null);
+  const salt = crypto.getRandomValues(new Uint8Array(32));
+  let call;
+  try {
+    call = navigator.credentials.create({ publicKey: {
+      rp: { name: rpName },
+      user: { id: crypto.getRandomValues(new Uint8Array(16)), name: `MXPass · ${name}`, displayName: `MXPass · ${name}` },
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
+      timeout: 120000,
+      extensions: { prf: { eval: { first: salt } } },
+    } });
+  } catch (e) { return Promise.reject(friendly(e)); }
+  return call.then(async (cred) => {
+    const ext = cred.getClientExtensionResults()?.prf;
+    if (!ext || ext.enabled === false) throw new Error(NO_PRF);
+    const credId = new Uint8Array(cred.rawId);
+    if (ext.results?.first) { await seal(key, name, credId, salt, ext.results.first, secrets); return null; }
+    // The passkey exists but the device only hands out the key on sign-in: one more check, from a fresh tap.
+    return { confirm: () => prf(credId, salt).then((out) => seal(key, name, credId, salt, out, secrets)).then(() => null) };
+  }, (e) => { throw friendly(e); });
 }
+
+/** Fingerprint/face check → the vault's master key parts { pw, kf } (Uint8Array|null). Call straight from a tap. */
+export function unlock(key) {
+  if (isAndroidApp) return androidBio.unlock(key);
+  const rec = recs.get(key);
+  const run = (r) => {
+    if (!r) throw new Error('Fingerprint unlock isn\'t set up for this vault on this device.');
+    return prf(r.credId, r.salt).then(async (out) => {
+      let plain;
+      try { plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: r.iv }, await aesKey(out), r.sealed); } catch {
+        throw new Error('The fingerprint/face key no longer matches. Unlock with your master password and turn fingerprint unlock on again.');
+      }
+      const j = JSON.parse(new TextDecoder().decode(plain));
+      return { pw: j.pw ? new Uint8Array(j.pw) : null, kf: j.kf ? new Uint8Array(j.kf) : null };
+    });
+  };
+  // Read ahead by has(): prompt right away. Otherwise read first (may need a second tap on Safari).
+  return rec ? run(rec) : tx('readonly', (s) => s.get(key)).then(run);
+}
+
+/** Synchronous: was fingerprint unlock found available (for decisions inside a tap)? */
+export const availableNow = () => availNow;

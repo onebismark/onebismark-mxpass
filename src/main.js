@@ -345,18 +345,25 @@ async function renderUnlock({ name, data, handle, mtime = null, lockedFile = nul
       return db;
     });
   };
-  // Fingerprint / face unlock (when turned on for this vault on this device).
-  const bioBtn = h('button', { type: 'button', class: 'btn big wide bio-btn', hidden: true, onclick: () => openWith(async () => {
-    const bio = await import('./platform/biometric.js');
-    const parts = await bio.unlock(key);
-    await ready();
-    try { return await openDatabase(data, E.credentialsFromParts(parts)); } catch (ex) {
-      if (ex?.code === 'InvalidKey') { await bio.remove(key).catch(() => {}); bioBtn.hidden = true; throw new Error('The master key was changed, so fingerprint unlock was turned off for this vault. Use your master password.'); }
-      throw ex;
-    }
-  }, bioBtn) }, icon('finger'), h('span', null, 'Unlock with fingerprint or face'));
-  if (!legacy && 'PublicKeyCredential' in window) {
-    import('./platform/biometric.js').then((bio) => bio.has(key)).then((on) => {
+  // Fingerprint / face unlock (when turned on for this vault on this device). The prompt must start
+  // in the tap itself (Safari/iPhone blocks it after any wait), so the module is loaded beforehand.
+  let bioMod = null;
+  const bioBtn = h('button', { type: 'button', class: 'btn big wide bio-btn', hidden: true, onclick: () => {
+    if (busy || !bioMod) return;
+    const bio = bioMod;
+    const asked = bio.unlock(key);
+    asked.catch(() => {}); // handled in openWith
+    openWith(async () => {
+      const parts = await asked;
+      await ready();
+      try { return await openDatabase(data, E.credentialsFromParts(parts)); } catch (ex) {
+        if (ex?.code === 'InvalidKey') { await bio.remove(key).catch(() => {}); bioBtn.hidden = true; throw new Error('The master key was changed, so fingerprint unlock was turned off for this vault. Use your master password.'); }
+        throw ex;
+      }
+    }, bioBtn);
+  } }, icon('finger'), h('span', null, 'Unlock with fingerprint or face'));
+  if (!legacy && ('PublicKeyCredential' in window || isAndroidApp)) {
+    import('./platform/biometric.js').then((bio) => { bioMod = bio; return bio.has(key); }).then((on) => {
       if (!on) return;
       bioBtn.hidden = false;
       bioBtn.focus();
@@ -892,27 +899,52 @@ async function biometricModal(f = S.file) {
   const on = await bio.has(f.key);
   const parts = E.credentialParts(f.db);
   let close;
+  // Turning on: the first tap creates the passkey. Some devices (Safari on iPhone/iPad/Mac, some
+  // Android phones) then need a second check, which the browser only allows from a new tap, so the
+  // button becomes "Confirm". Every browser prompt starts inside the click handler, with no waiting.
+  let step = null;
+  const label = h('span', null, 'Turn on');
+  const hint = h('p', { class: 'note', hidden: true, role: 'status' });
+  const setLabel = (s) => { label.textContent = t(s); };
+  const done = () => { close(); toast(`Fingerprint unlock is on for ${f.name}`, 'ok'); };
+  const fail = (ex) => {
+    turnOn.disabled = false;
+    setLabel(step ? 'Confirm' : 'Turn on');
+    if (ex?.code === 'cancelled') {
+      if (step) hint.textContent = t('Tap Confirm and check your fingerprint or face once more to finish.');
+      return;
+    }
+    step = null;
+    hint.hidden = true;
+    toast(ex?.message || String(ex), 'error');
+  };
+  const turnOn = h('button', { class: 'btn primary', disabled: parts.chalResp, onclick: () => {
+    if (turnOn.disabled) return;
+    turnOn.disabled = true;
+    setLabel('Waiting for your fingerprint or face…');
+    if (step) { step.confirm().then(done, fail); return; }
+    bio.enable(f.key, f.name, parts).then((next) => {
+      if (!next) return done();
+      step = next;
+      turnOn.disabled = false;
+      setLabel('Confirm');
+      hint.hidden = false;
+      hint.textContent = t('Almost done: tap Confirm and check your fingerprint or face once more.');
+      turnOn.focus();
+    }, fail);
+  } }, icon('finger', 16), label);
   close = modal('Fingerprint / face unlock', h('div', { class: 'stack' },
     h('p', { class: 'muted' }, on
       ? `On for ${f.name} on this device. You can still unlock with your master password at any time.`
       : `Unlock ${f.name} on this device with your fingerprint, face or device PIN (Windows Hello, Touch ID, Android). Your master key is encrypted with a key only this device's secure hardware can produce after a successful check. Nothing leaves the device.`),
     on ? null : h('p', { class: 'note small' }, 'Anyone who can unlock this device with their fingerprint or face will be able to open this vault. Keep your master password: you still need it on other devices, and if the master key changes.'),
     parts.chalResp ? h('p', { class: 'error-text' }, 'This vault uses a YubiKey, which fingerprint unlock can\'t replace.') : null,
+    hint,
     h('div', { class: 'row end wrap' },
       h('button', { class: 'btn', onclick: () => close() }, 'Close'),
       on
         ? h('button', { class: 'btn danger', onclick: async () => { await bio.remove(f.key); close(); toast('Fingerprint unlock turned off for this vault'); } }, 'Turn off')
-        : h('button', { class: 'btn primary', disabled: parts.chalResp, onclick: async (e) => {
-          e.currentTarget.disabled = true;
-          try {
-            await bio.enable(f.key, f.name, parts);
-            close();
-            toast(`Fingerprint unlock is on for ${f.name}`, 'ok');
-          } catch (ex) {
-            e.currentTarget.disabled = false;
-            if (ex.code !== 'cancelled') toast(ex.message, 'error');
-          }
-        } }, icon('finger', 16), 'Turn on'))));
+        : turnOn)));
 }
 
 /**

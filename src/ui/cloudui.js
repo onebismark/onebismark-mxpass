@@ -167,11 +167,12 @@ export function openFromCloudModal() {
         clear(body);
         if (!files.length) return put(body, h('p', { class: 'muted' }, 'No .kdbx files found here.'));
         put(body, files.map((f) => h('button', { class: 'recent-open cloud-file', onclick: async (e) => {
-          e.currentTarget.disabled = true;
+          const b = e.currentTarget;
+          b.disabled = true;
           try {
             const opened = await cloud.read({ cloud: a.provider, acct: a.acct, id: f.id, name: f.name, path: f.path });
             finish(opened);
-          } catch (ex) { toast(ex.message, 'error'); e.currentTarget.disabled = false; }
+          } catch (ex) { toast(ex.message, 'error'); b.disabled = false; }
         } }, icon('database', 16), h('span', { class: 'gname' }, f.name),
         h('span', { class: 'muted small cloud-meta' }, [f.path && f.path !== f.name ? f.path : '', f.modified ? fmtDate(f.modified, true) : '', f.size ? humanSize(f.size) : ''].filter(Boolean).join(' · ')))));
       } catch (ex) {
