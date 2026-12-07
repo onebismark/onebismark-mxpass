@@ -20,8 +20,10 @@ const SAFARI = () => {
   c.create = (o) => {
     try { gate(); } catch (e) { return Promise.reject(e); }
     return oc(o).then((cred) => {
+      // iOS/Safari reports nothing about PRF at creation, even when it supports it; the key only
+      // comes on the next assertion. (This is what broke on real iPhones.)
       const r = cred.getClientExtensionResults();
-      cred.getClientExtensionResults = () => ({ ...r, prf: { enabled: true } });
+      cred.getClientExtensionResults = () => { const x = { ...r }; delete x.prf; return x; };
       return cred;
     });
   };
