@@ -86,7 +86,7 @@ MXPass covers the KeePassDX feature set and KeeWeb's way of working with files, 
 - **Stay unlocked across refreshes** (on by default, until auto-lock): reloading the page reopens your vault without the password, in that browser tab only. The open vault, one-way key hashes and its security settings are sealed with a non-extractable AES-256-GCM key on the device. The master password is never stored, nothing leaves the device, and Lock, Close, auto-lock or closing the tab end it
 
 **Look and speed**
-- Design matches [lordbismark.me](https://lordbismark.me): Syne, Instrument Serif and JetBrains Mono (bundled, no font CDN), gold/cyan accents
+- Design: Syne, Instrument Serif and JetBrains Mono (bundled, no font CDN), gold/cyan accents
 - **Off-white and dark themes** with a one-click toggle (or match the system), three text sizes, responsive layout
 - ~98 KB gzipped startup; importers, KeePass 1.x, QR and word-list code load only when used and are cached for offline use
 - **App shortcuts** (New vault, Open, Generator) when installed as a PWA
@@ -114,7 +114,7 @@ MXPass covers the KeePassDX feature set and KeeWeb's way of working with files, 
 
 Dropbox, Google and Microsoft only allow sign-in through an app registered with them. Without keys, those three show "Needs an app key": users can paste their own under Settings → Cloud storage → Advanced, and WebDAV works with no setup at all.
 
-The redirect URI is the connector page: `https://<your-domain>/cloud` for the standalone app, or `https://lordbismark.me/tools/mxpass/cloud` on the site.
+The redirect URI is the connector page: `https://<your-domain>/cloud` for the standalone app, or `https://markmix-digital.vercel.app/tools/mxpass/cloud` on the website.
 
 | Provider | Register at | Settings |
 |---|---|---|
@@ -158,14 +158,13 @@ npx tauri build      # Tauri installer (on Windows, needs Rust)
 
 ## Deploy the web app to Vercel
 
-1. Import this repo in Vercel. `vercel.json` already sets the build command, output folder and security headers.
-2. Optionally add a custom domain, e.g. `pass.lordbismark.me`.
+MXPass's one home on the web is **https://markmix-digital.vercel.app/tools/mxpass** (see below). This repo's own Vercel project (onebismark-mxpass.vercel.app) no longer serves the app: `vercel.json` publishes `moved-site/`, a small page that lets anyone with vaults saved in their browser at the old address download them, clears the old offline copy, and sends people to the new address. You can delete that Vercel project once nobody uses the old address. To run the app yourself, `npm run build` and serve `dist/` from any static host.
 
 The web app works fully client-side. In Chrome and Edge it saves straight back to your `.kdbx` file. Firefox and Safari don't support that, so they download an encrypted copy on each save.
 
-## Embedded on lordbismark.me
+## On the Markmix Digital website
 
-`npm run build:site` builds MXPass for **https://lordbismark.me/tools/mxpass** into `dist-site/`. It runs on its own there (own design, no site scripts), with absolute `/tools/mxpass/` paths, its own installable app manifest and an offline cache scoped to `/tools/mxpass`. The site repo (`onebismark/bismark-is-a-dev`) pulls this build automatically with its **Update MXPass** workflow.
+`npm run build:site` builds MXPass for **https://markmix-digital.vercel.app/tools/mxpass** into `dist-site/`. It runs on its own there (own design, no site scripts), with absolute `/tools/mxpass/` paths, its own installable app manifest and an offline cache scoped to `/tools/mxpass`. The website repo (`Markmix-Digital/website`) pulls this build every day with its **Update MXPass** workflow. (It used to live at lordbismark.me/tools/mxpass; that address now helps people take their saved vaults along and sends them on.)
 
 ## Releases
 
