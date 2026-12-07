@@ -1,5 +1,6 @@
 // Shared UI state + widgets.
 import { h, clear, icon } from './dom.js';
+import markmixUrl from '../../public/markmix.svg?inline'; // the Markmix Digital mx logo, embedded (no request)
 import { t } from '../i18n/i18n.js';
 import { strength } from '../core/strength.js';
 import { glyphFor } from '../core/icons.js';
@@ -270,7 +271,8 @@ export function strengthMeter() {
 }
 
 export function footer() {
-  return h('div', { class: 'credit' }, `MXPass v${VERSION} · Made by `, h('strong', null, 'Markmix Digital'));
+  const mark = h('img', { class: 'credit-mark', src: markmixUrl, width: '16', height: '16', alt: '' });
+  return h('div', { class: 'credit' }, `MXPass v${VERSION} · Made by `, mark, h('strong', null, 'Markmix Digital'));
 }
 
 export function put(el, ...kids) {
