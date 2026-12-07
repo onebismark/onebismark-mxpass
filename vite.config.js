@@ -38,7 +38,7 @@ export const CLOUD_CSP = [
 // Build targets:
 //   default  → standalone web app at the root of a domain (Vercel project), relative paths
 //   tauri    → desktop (Tauri sets its own CSP), no service worker
-//   site     → embedded at https://lordbismark.me/tools/mxpass (absolute paths, SW scoped to /tools/mxpass)
+//   site     → https://markmix-digital.vercel.app/tools/mxpass (MXPass's home on the web) (absolute paths, SW scoped to /tools/mxpass)
 const SITE_BASE = '/tools/mxpass/';
 const SITE_PAGE = '/tools/mxpass';
 
