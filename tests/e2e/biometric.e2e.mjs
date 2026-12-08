@@ -34,16 +34,17 @@ const srv = await serve();
 const browser = await launch();
 const { errors, watch } = errorWatch();
 
-for (const mode of ['chrome', 'safari']) {
+for (const mode of ['chrome', 'safari', 'ios17']) {
 const ctx = await browser.newContext();
-if (mode === 'safari') await ctx.addInitScript(SAFARI);
+if (mode === 'safari' || mode === 'ios17') await ctx.addInitScript(SAFARI);
 const page = await ctx.newPage();
 watch(page);
 const cdp = await ctx.newCDPSession(page);
 await cdp.send('WebAuthn.enable', { enableUI: false });
 const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
   protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true, hasUserVerification: true,
-  isUserVerified: true, hasPrf: true, automaticPresenceSimulation: true,
+  isUserVerified: true, automaticPresenceSimulation: true,
+  hasPrf: mode !== 'ios17', hasLargeBlob: mode === 'ios17',
 } });
 const tag = `[${mode}] `;
 const P = 'Bio-Vault-Pass-2026!';
@@ -62,14 +63,14 @@ await page.waitForFunction(() => document.querySelector('.vault') && true);
 await page.getByTitle('Menu', { exact: true }).click();
 await page.getByRole('button', { name: 'Fingerprint / face unlock…' }).click();
 await page.getByRole('button', { name: 'Turn on' }).click();
-if (mode === 'safari') {
-  // Passkey made, key not handed out yet: one more tap.
+if (mode !== 'chrome') {
+  // Passkey made, key not handed out yet (iOS/Safari): one more tap confirms it.
   await page.getByRole('button', { name: 'Confirm' }).click();
 }
 await page.waitForSelector('.toast >> text=Fingerprint unlock is on');
 const { credentials } = await cdp.send('WebAuthn.getCredentials', { authenticatorId });
 if (credentials.length !== 1) throw new Error('no passkey created');
-step(tag + 'fingerprint unlock turned on (passkey with PRF created on the device authenticator)');
+step(`${tag}fingerprint unlock turned on (passkey created; ${mode === 'ios17' ? 'largeBlob' : 'PRF'})`);
 
 // Lock → unlock with the fingerprint button, no password
 await page.keyboard.press('Control+l');
