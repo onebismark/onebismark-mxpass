@@ -51,7 +51,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!moved\\.js$|moved\\.css$|sw\\.js$|icon\\.svg$).*)",
+      "source": "/(.*)",
       "destination": "/index.html"
     }
   ]
