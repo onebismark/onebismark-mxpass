@@ -3,8 +3,8 @@
   "//": "MXPass's only home on the web is https://markmix-digital.vercel.app/tools/mxpass. This project's own address now serves a small 'moved' page (moved-site/): it offers vaults saved in the browser here as downloads, removes the old offline copy, then sends people on.",
   "framework": null,
   "installCommand": "echo 'nothing to install'",
-  "buildCommand": "echo 'MXPass moved to markmix-digital.vercel.app/tools/mxpass'",
-  "outputDirectory": "moved-site",
+  "buildCommand": "rm -rf dist && cp -r moved-site dist",
+  "outputDirectory": "dist",
   "headers": [
     {
       "source": "/(.*)",
